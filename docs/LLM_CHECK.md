@@ -968,3 +968,32 @@ Use this checklist at the end of each modification round.
   match VERSION, and private DB/Casdoor/GitHub settings survive env stamping.
 - All deployment shell syntax and git diff checks passed. Remote Jenkins
   deployment verification follows the push; no local source pipeline used.
+
+### 2026-11-01 — production database imported locally
+
+- Owner supplied reachable Northflank external PostgreSQL TLS port 27903.
+  Refreshed inventory/resources; guarded both Jenkins deployment jobs and took
+  fresh local DB/media/static backups before changing the target.
+- Source PostgreSQL 18.4: read-only exported transaction snapshot, pg_dump18
+  custom archive, all 32 table fingerprints and sequence states recorded.
+  Restored into isolated staging on local PostgreSQL 15.19. Excluded only
+  provider monitoring extensions/pooler metadata and unsupported session
+  transaction_timeout default. Transactional restore succeeded; 779 rows,
+  all table fingerprints/sequences matched; all constraints validated.
+- Django checks/migration check passed. Eight file references found locally.
+  Switched staging into local notechondria via transactional DB rename;
+  previous local DB retained as notechondria_local_before_20261101. Existing
+  named DB/media volumes and remote-built app image retained.
+- Set local signing key to production's and blanked bootstrap admin password
+  in local.env and both private Jenkins sources to preserve imported hashes.
+  Post-startup exact table/sequence comparison still passes. Both user scopes'
+  authenticated application reads passed; imported DRF token returned HTTP200
+  through actual gateway. Existing api-key.env value is already rejected on
+  source (401) and target (401); did not rotate it.
+- Verified source R2 delta: no object changes; 624 media HTTP checksums pass.
+  Local app/API/three frontend/compiled asset/Casdoor checks pass. Both Jenkins
+  jobs restored to their prior enabled state, with GitHub SCM unchanged.
+- Private logs/dumps/scripts/reports: logs/migration/20261102T071931Z/ (UTC).
+  No production writes, source shutdown, public DNS/tunnel change, or code
+  deployment. Source remains live; repeat final snapshot after quiescing
+  writes before retiring Northflank. Updated migration docs and overviews.

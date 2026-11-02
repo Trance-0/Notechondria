@@ -133,14 +133,12 @@ the timestamped download, SHA-256 manifest, operation scripts, logs and status.
 both original volume tar archives, with backup checksums. These contain private
 data and must not be committed or shared as public artifacts.
 
-**Production database import is pending.** The hostname in prod.env resolves,
-but its PostgreSQL port 5432 times out from this host. The local database has
-not been replaced. Obtain a publicly reachable Northflank database endpoint
-and port (with TLS), a tunnel from an authorized Northflank environment, or a
-custom-format production dump. A dashboard/API credential may be needed to
-obtain that connection. Database credentials alone do not enable network access.
+**Production database import completed on 2026-11-01 (America/Los_Angeles).**
+The owner supplied external TLS port 27903; the previous 5432 endpoint was not
+publicly reachable. The private prod.env reference now contains the reachable
+port. Local application connectivity still uses its own PostgreSQL service.
 
-Once connected:
+For a subsequent refresh or final cutover:
 
 1. Preserve another local backup if any local data changed. Quiesce local
    writes and avoid concurrent Jenkins deployment during restore.
@@ -161,3 +159,46 @@ Once connected:
 6. Verify the local app, auth callbacks, uploads, and public routing before
    retiring Northflank. Do not delete the source database or bucket until the
    owner confirms the cutover and rollback retention.
+
+## Verified import result (2026-11-01)
+
+The source runs PostgreSQL 18.4; the local target runs PostgreSQL 15.19.
+A PostgreSQL 18 client took a custom-format dump using an exported read-only
+transaction snapshot. The same snapshot supplied the comparison fingerprints.
+The dump was restored transactionally into a new local staging database.
+
+Only provider-specific metadata was omitted: pg_stat_statements and
+pg_stat_kcache extensions/comments, the pooler schema, and its user_lookup
+function. PostgreSQL 18's session-only transaction_timeout setting was omitted
+from the PostgreSQL 15 restore SQL. All application data and constraints were
+retained. All 32 table fingerprints, 779 rows, sequence states and validated
+constraints matched the source snapshot before switching the local app.
+
+The imported database is now local `notechondria`: 2 users, 230 notes,
+4 courses. The previous local database remains in the same cluster as
+`notechondria_local_before_20261101`. Fresh local database and media/static
+backups, original production dump, filtered restore SQL, snapshot manifests,
+and verification reports are private under `logs/migration/20261102T071931Z/`
+(UTC directory name; `logs/migration/db-run` points there).
+
+Startup verification confirmed the live database still matches all source
+fingerprints and sequences. Django check/migration checks passed. Both users'
+authenticated notes/courses/planner reads passed; an imported token also
+successfully authenticated over the actual local HTTP gateway. The older
+root api-key.env key returns 401 on both production and local; migration did
+not rotate or replace API keys. All eight database FileField references are
+present locally. A fresh R2 listing found no changes from the prior retrieval;
+all 624 media files passed HTTP checksum checks again.
+
+The private local env and both Jenkins agent/host copies use the production
+Django signing secret but retain local database credentials. The admin
+bootstrap password is empty so future deploys preserve imported account
+password hashes instead of resetting the admin. The application uses the
+same remote-built versioned image; no source snapshots were introduced.
+Jenkins deployment jobs were disabled during the switch and restored afterward.
+
+Northflank and the source database remain running and unmodified. This is a
+point-in-time copy, not continuous replication. Pause source writes and repeat
+a final dump/delta before shutdown. Public backend routing, existing browser
+API-base preferences, and SSO callback origins must follow the cutover plan;
+no DNS/FRP/provider shutdown changes were made during this import.

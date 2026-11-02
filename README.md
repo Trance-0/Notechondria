@@ -143,3 +143,8 @@ root `local.env` on the local build agent. See
 Jenkins image tags include the software VERSION and build number; running
 container names also include the software version (for example,
 `notechondria-editor-v0.1.203`).
+
+The local Jenkins database now contains the verified production snapshot
+(2 users, 230 notes, 4 courses). See the
+[migration runbook](docs/operations/postgres_migration.md) for rollback
+and the final sync required before retiring Northflank.
