@@ -3,6 +3,7 @@ set -Eeuo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 ENV_FILE="${1:-$ROOT_DIR/local.env}"
 export BUILDX_BUILDER=notechondria-local
+bash "$ROOT_DIR/deployment/jenkins/scripts/prepare_storage.sh"
 bash "$ROOT_DIR/deployment/jenkins/scripts/prepare_builder.sh"
 bash "$ROOT_DIR/deployment/jenkins/scripts/test_backend.sh" "$ROOT_DIR" "$ENV_FILE"
 bash "$ROOT_DIR/deployment/jenkins/scripts/test_frontends.sh"

@@ -2,8 +2,33 @@ name: notechondria
 
 volumes:
   postgres-data:
+    name: notechondria_db_data_persistent
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /home/motuariki/Documents/DockerVolumes/notechondria/db_data
   static_volume:
+    name: notechondria_static_data_persistent
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /home/motuariki/Documents/DockerVolumes/notechondria/static_data
   media_volume:
+    name: notechondria_media_data_persistent
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /home/motuariki/Documents/DockerVolumes/notechondria/media_data
+  logs_volume:
+    name: notechondria_logs_data_persistent
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /home/motuariki/Documents/DockerVolumes/notechondria/logs_data
 networks:
   notechondria-back:
   notechondria-shared:
@@ -59,6 +84,7 @@ services:
     volumes:
       - static_volume:/home/staticfiles
       - media_volume:/home/mediafiles
+      - logs_volume:/home/notechondria/logs
     ports:
       - "127.0.0.1:${BACKEND_HOST_PORT:-9090}:8000"
     depends_on:

@@ -16,7 +16,7 @@ services:
     ports:
       - "${ROOT_HTTP_PORT:-8080}:80"
     volumes:
-      - ../nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+      - gateway_config:/etc/nginx/conf.d:ro
     networks:
       - notechondria-shared
     healthcheck:
@@ -24,3 +24,12 @@ services:
       interval: 10s
       timeout: 5s
       retries: 12
+
+volumes:
+  gateway_config:
+    name: notechondria_gateway_config_persistent
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /home/motuariki/Documents/DockerVolumes/notechondria/gateway_config

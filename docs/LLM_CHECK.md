@@ -997,3 +997,25 @@ Use this checklist at the end of each modification round.
   No production writes, source shutdown, public DNS/tunnel change, or code
   deployment. Source remains live; repeat final snapshot after quiescing
   writes before retiring Northflank. Updated migration docs and overviews.
+
+### 2026-11-03 — host-bound persistent storage contract
+
+- Owner requires Jenkins/Notechondria stacks to be disposable, with durable
+  state under Documents/DockerVolumes in the existing stack/volume layout.
+- Paused deployment jobs, captured configs/state, dumped every Notechondria
+  DB, then stopped writers and cold-copied controller/agent/secondary homes,
+  workspaces and PostgreSQL/media/static volumes. Manifests matched hashes,
+  uid/gid/modes/symlinks; ZIP archives passed integrity checks using the
+  existing stack_volume_timestamp.zip schema. Old volumes retained.
+- Migrated app file logs, private env, backups and gateway configuration too;
+  removed gateway dependence on build workspace files. Docker client config
+  is now in persistent agent_home, with same-path DockerVolumes workspace.
+- Added reproducible pinned controller/agent recipe and explicit bind-backed
+  named volumes. Alternate root Compose target uses separate host-backed data
+  folders. Documented this persistent rule in docs/AGENTS.md and runbooks.
+- Tested actual compose down --volumes/up for controller, backend and gateway.
+  Jenkins histories/credentials/jobs retained, agent reconnected. All 32 tables
+  and 779 rows plus all databases matched; route/compiled asset/Casdoor checks
+  passed. Private evidence under DockerVolumes/jenkins/migration_state/.
+- Remote Jenkins validation and webhook rollout follow the configuration push;
+  no product VERSION bump for storage-only packaging changes.

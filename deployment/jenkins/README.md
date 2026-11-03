@@ -28,12 +28,13 @@ reference `prod.env`, while PostgreSQL credentials match the existing local
 cluster. Never commit either private env file.
 
 The active agent reads
-`/var/lib/jenkins/secrets/notechondria-deploy.env` **inside
-`jenkins-local-docker`**. Update it from the reference:
+`/home/motuariki/Documents/DockerVolumes/notechondria/secrets/deploy.env`,
+mounted at the same path inside `jenkins-local-docker`. Update it from the
+private reference:
 
 ```bash
-docker cp local.env jenkins-local-docker:/var/lib/jenkins/secrets/notechondria-deploy.env
-docker exec jenkins-local-docker chmod 600 /var/lib/jenkins/secrets/notechondria-deploy.env
+cp local.env /home/motuariki/Documents/DockerVolumes/notechondria/secrets/deploy.env
+chmod 600 /home/motuariki/Documents/DockerVolumes/notechondria/secrets/deploy.env
 ```
 
 The pipeline copies this private file into `.env.deploy` in its workspace
@@ -66,7 +67,8 @@ verified by the deployment health checks.
 2. Prepare the private environment and the capped Buildx worker.
 3. Run 281 backend tests, each app's smoke suite, and shared local-folder tests.
 4. Back up PostgreSQL outside the workspace at
-   `/var/lib/jenkins/backups/notechondria/` inside the build agent.
+   `/home/motuariki/Documents/DockerVolumes/notechondria/backups/`, visible
+   at the same path inside the build agent.
 5. Deploy Django, PostgreSQL and backend nginx; build and deploy editor,
    planner and portal sequentially; refresh the gateway.
 6. Require success from `/api/v1/handshake/`, all three app routes, compiled
@@ -80,10 +82,11 @@ VERSION and target the local backend. App/backend/nginx and test images use
 software version, for example `notechondria-editor-v0.1.203` and
 `notechondria-app-v0.1.203`; their version label matches it. PostgreSQL and
 gateway nginx retain their own upstream image versions. Compose service and
-project names, network aliases, and named data volumes stay stable across
-software-version changes. The build stamp is applied after copying the
+project names, network aliases, and host backing directories stay stable
+across software-version changes. Named volumes bind to DockerVolumes folders. The build stamp is applied after copying the
 private env, so stale `latest` or numeric tags cannot override VERSION. Tests and backups gate deployment;
-failures stop the pipeline. Persistent volumes and backups survive builds.
+failures stop the pipeline. Persistent data also survives removal of the Docker
+stack and volume metadata; see [storage and recovery](../../docs/operations/persistent_storage.md).
 
 The Build resources stage requires at least 12 GB available RAM and creates
 `notechondria-local` with an 8 GiB memory cap, four CPU quota, and one parallel

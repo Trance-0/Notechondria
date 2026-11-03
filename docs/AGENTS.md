@@ -245,3 +245,17 @@ Owner correction, 2026-10-30: local Jenkins means locally hosted runtime
 and private deployment env, with code pulled from GitHub main by its push
 webhook. Do not replace remote SCM with local source snapshots. Push the
 authorized code changes and verify the resulting webhook build.
+
+## Persistent storage contract (owner, 2026-11-03)
+
+Assume Jenkins and Notechondria Docker stacks, containers, and Docker volume
+metadata may be destroyed. Keep authoritative data on the host under
+`/home/motuariki/Documents/DockerVolumes/<stack>/<volume-folder>`, following
+the existing stack-directory/volume-subdirectory convention. Named volumes
+must bind to those host folders; Docker-managed or anonymous volumes are not
+sufficient for durable state. Never store secrets, backup archives, app data,
+Jenkins jobs/history, or required agent settings only in writable layers or
+checkouts. Build caches are disposable. Preserve old data and verify copies
+before repointing mounts. Backup archives follow
+`backups/<stack>_<volume>_<timestamp>.zip`. Recreating a stack must reuse its
+host data and private credentials without reinitialization or token rotation.

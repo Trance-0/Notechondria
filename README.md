@@ -148,3 +148,8 @@ The local Jenkins database now contains the verified production snapshot
 (2 users, 230 notes, 4 courses). See the
 [migration runbook](docs/operations/postgres_migration.md) for rollback
 and the final sync required before retiring Northflank.
+
+Jenkins and Notechondria containers/volume metadata are disposable. Their
+persistent state is bound under `/home/motuariki/Documents/DockerVolumes/`
+using the existing `<stack>/<volume-folder>` layout. See
+[storage and recovery](docs/operations/persistent_storage.md) for exact paths and recreation commands.

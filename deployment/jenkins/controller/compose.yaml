@@ -1,0 +1,102 @@
+name: jenkins
+
+services:
+  jenkins:
+    image: jenkins/jenkins@sha256:a660310e39ade10631f774bacd5219de767dfd08947ea5c32a739b5e5bb382c1
+    container_name: jenkins
+    restart: unless-stopped
+    stop_signal: SIGTERM
+    mem_limit: 3g
+    environment:
+      JAVA_OPTS: -Xms256m -Xmx2g
+    ports:
+      - '127.0.0.1:8081:8080'
+    volumes:
+      - controller_home:/var/jenkins_home
+    healthcheck:
+      test: [CMD, curl, -fsS, --max-time, '10', http://localhost:8080/login]
+      interval: 15s
+      timeout: 10s
+      start_period: 120s
+      retries: 10
+
+  agent:
+    image: local/jenkins-docker-agent:2
+    build:
+      context: .
+      dockerfile: Dockerfile.agent
+    container_name: jenkins-local-docker
+    restart: unless-stopped
+    stop_signal: SIGTERM
+    mem_limit: 2g
+    user: root
+    working_dir: /var/lib/jenkins
+    network_mode: host
+    entrypoint: [/bin/bash, -c]
+    command:
+      - |
+        deadline=$$(( $$(date +%s) + 300 ))
+        until curl -fsS --connect-timeout 5 --max-time 15 http://127.0.0.1:8081/jnlpJars/agent.jar -o /var/lib/jenkins/agent.jar; do
+          if [ "$$(date +%s)" -ge "$$deadline" ]; then
+            echo 'Agent offline: Jenkins.Agent/connect — controller download timed out after 300 seconds.' >&2
+            exit 1
+          fi
+          sleep 5
+        done
+        exec java -Xmx1g -jar /var/lib/jenkins/agent.jar -url http://127.0.0.1:8081/ -name local-docker -secret "$$(cat /var/lib/jenkins/agent.secret)" -webSocket -workDir /var/lib/jenkins
+    environment:
+      DOCKER_CONFIG: /var/lib/jenkins/docker-config
+    volumes:
+      - agent_home:/var/lib/jenkins
+      - agent_jenkins_home:/var/jenkins_home
+      - /home/motuariki/Documents/DockerVolumes:/home/motuariki/Documents/DockerVolumes
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /usr/bin/docker:/usr/bin/docker:ro
+      - /usr/libexec/docker/cli-plugins:/usr/libexec/docker/cli-plugins:ro
+
+  registry-proxy:
+    init: true
+    image: local/jenkins-docker-agent:2
+    container_name: jenkins-registry-proxy
+    restart: unless-stopped
+    stop_signal: SIGTERM
+    mem_limit: 256m
+    user: root
+    network_mode: host
+    entrypoint: [python3, /registry-proxy.py]
+    volumes:
+      - registry_proxy_home:/var/jenkins_home
+
+volumes:
+  controller_home:
+    name: jenkins_controller_home_persistent
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /home/motuariki/Documents/DockerVolumes/jenkins/jenkins_home
+  agent_home:
+    name: jenkins_agent_home_persistent
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /home/motuariki/Documents/DockerVolumes/jenkins/agent_home
+  agent_jenkins_home:
+    name: jenkins_agent_jenkins_home_persistent
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /home/motuariki/Documents/DockerVolumes/jenkins/agent_jenkins_home
+  registry_proxy_home:
+    name: jenkins_registry_proxy_home_persistent
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /home/motuariki/Documents/DockerVolumes/jenkins/registry_proxy_home
+
+networks:
+  default:
+    name: jenkins-persistent

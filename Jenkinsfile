@@ -8,7 +8,7 @@ pipeline {
     buildDiscarder(logRotator(numToKeepStr: '20'))
   }
   parameters {
-    string(name: 'DEPLOY_ENV_SOURCE', defaultValue: '/var/lib/jenkins/secrets/notechondria-deploy.env', description: 'Private env file on the build agent.')
+    string(name: 'DEPLOY_ENV_SOURCE', defaultValue: '/home/motuariki/Documents/DockerVolumes/notechondria/secrets/deploy.env', description: 'Private env file on the build agent.')
   }
   environment {
     ENV_FILE = '.env.deploy'
@@ -16,7 +16,7 @@ pipeline {
     ENV_FILE_PATH = "${WORKSPACE}/.env.deploy"
     COMPOSE_PARALLEL_LIMIT = '1'
     BUILDX_BUILDER = 'notechondria-local'
-    BACKUP_DIR = '/var/lib/jenkins/backups/notechondria'
+    BACKUP_DIR = '/home/motuariki/Documents/DockerVolumes/notechondria/backups'
     NO_PROXY = 'localhost,127.0.0.1,::1'
     no_proxy = 'localhost,127.0.0.1,::1'
   }
@@ -30,6 +30,9 @@ pipeline {
           env.GIT_COMMIT = revision.GIT_COMMIT
         }
       }
+    }
+    stage('Persistent storage') {
+      steps { sh 'bash deployment/jenkins/scripts/prepare_storage.sh' }
     }
     stage('Prepare environment') {
       steps {
