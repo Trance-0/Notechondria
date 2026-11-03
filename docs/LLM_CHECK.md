@@ -1019,3 +1019,9 @@ Use this checklist at the end of each modification round.
   passed. Private evidence under DockerVolumes/jenkins/migration_state/.
 - Remote Jenkins validation and webhook rollout follow the configuration push;
   no product VERSION bump for storage-only packaging changes.
+- Remote webhook build #18 completed SUCCESS from pushed 45c58f81 on the new
+  DockerVolumes workspace. Backend 281 tests, frontend/shared suites, persistent
+  PostgreSQL backup, full-stack rollout and health checks passed. All 32 table
+  fingerprints/779 rows still match, and all 624 production media HTTP
+  checksums pass. Legacy launch scaffold now points to the persistent recovery
+  configuration rather than starting an unrelated disposable DinD container.

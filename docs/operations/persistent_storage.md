@@ -107,3 +107,16 @@ Migration artifacts are private under
 volumes are retained as a rollback copy and are no longer mounted by these
 stacks. Do not confuse removal of Docker metadata with deleting the host
 DockerVolumes directories themselves.
+
+The host launcher `Documents/workspace/Docker/jenkins/start.bash` now invokes
+the persisted stack configuration (same script as `jenkins/config/start.sh`).
+It refuses missing controller/agent identity instead of silently starting a
+new Jenkins instance. Its normal recovery path uses existing images and does
+not depend on the checkout still existing. Rebuild missing images from the
+persisted Dockerfile with a bounded builder first.
+
+After the destructive metadata test, GitHub webhook build #18 deployed
+revision `45c58f81` successfully from the new workspace. Backend tests,
+frontend/shared suites, backups, all routes and every imported media checksum
+passed. It retained all 32 table fingerprints and 779 database rows. Evidence
+and the completion report are in the private migration directory above.
