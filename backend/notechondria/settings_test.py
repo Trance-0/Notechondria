@@ -1,3 +1,5 @@
+import tempfile
+
 from .settings import *  # noqa: F401,F403
 
 DEBUG = True
@@ -24,3 +26,12 @@ LOGGING = {
 }
 
 ROOT_URLCONF = 'notechondria.urls_test'
+
+# Tests must never read/write the deployed media directory or cloud bucket.
+_test_media = tempfile.TemporaryDirectory(prefix="notechondria-tests-")
+MEDIA_ROOT = _test_media.name
+MEDIA_URL = "/media/"
+STORAGES = {
+    "default": {"BACKEND": "django.core.files.storage.FileSystemStorage"},
+    "staticfiles": {"BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage"},
+}

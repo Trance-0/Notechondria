@@ -8,4 +8,4 @@ class McpConfig(AppConfig):
 
     def ready(self):
         # Import tools module to trigger register_tool() calls.
-        from . import tools  # noqa: F401
+        from . import tools, course_tools, planner_tools  # noqa: F401
