@@ -1,9 +1,10 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 import '../app_shell/url_strategy.dart'
     if (dart.library.html) '../app_shell/url_strategy_web.dart' as url_strategy;
 import '../l10n/app_localizations.dart';
+import 'copyable_feedback.dart';
 import '../models/action_feedback.dart';
 
 /// Editable text area for the user's MCP `skill.md`. Surfaced to MCP-
@@ -65,9 +66,7 @@ class _McpSkillSectionState extends State<McpSkillSection> {
       if (!result.isError) {
         _lastSaved = _controller.text;
       }
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(result.message)),
-      );
+      showCopyableSnackBar(context, result.message, isError: result.isError);
     } finally {
       if (mounted) setState(() => _saving = false);
     }
@@ -76,11 +75,7 @@ class _McpSkillSectionState extends State<McpSkillSection> {
   Future<void> _copy() async {
     final text = _controller.text;
     if (text.isEmpty) return;
-    await Clipboard.setData(ClipboardData(text: text));
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(AppLocalizations.of(context).mcpSkillCopied)),
-    );
+    await copyMessageToClipboard(context, text);
   }
 
   @override
@@ -117,7 +112,8 @@ class _McpSkillSectionState extends State<McpSkillSection> {
           onChanged: (_) => setState(() {}),
         ),
         const SizedBox(height: 8),
-        Row(
+        Wrap(
+          spacing: 8,
           children: [
             FilledButton.icon(
               onPressed: dirty && !_saving ? _save : null,
@@ -130,13 +126,11 @@ class _McpSkillSectionState extends State<McpSkillSection> {
                   : const Icon(Icons.save_outlined, size: 18),
               label: Text(l10n.commonSave),
             ),
-            const SizedBox(width: 8),
             OutlinedButton.icon(
               onPressed: _controller.text.isEmpty ? null : _copy,
               icon: const Icon(Icons.copy, size: 18),
               label: Text(l10n.commonCopy),
             ),
-            const Spacer(),
             if (dirty)
               Text(
                 l10n.mcpSkillUnsavedChanges,
@@ -151,25 +145,8 @@ class _McpSkillSectionState extends State<McpSkillSection> {
   }
 }
 
-/// Stateful "Connect to GitHub" card for the experimental data-sync
-/// feature. Shared across editor / planner / portal. Three states:
-///
-/// - **No callbacks** (signed out): renders a passive description card
-///   so anonymous users still see what the feature is.
-/// - **Disconnected** (callbacks present, status returns
-///   `connected: false`): renders an "Install Notechondria GitHub App"
-///   button that opens `install_url` in a new tab. After the GitHub
-///   App callback returns, the host page is responsible for calling
-///   `onConnect(installation_id)` from the URL query string.
-/// - **Connected**: renders a repo-picker dropdown sourced from
-///   `onListRepos()`, a "Push now" action that calls `onPushNow()` and
-///   surfaces the resulting commit SHA, and a Disconnect button.
-///
-/// The widget never makes its own HTTP calls — every network operation
-/// is delegated to a callback so each app's `NotechondriaClient` keeps
-/// owning the HTTP layer. Errors are surfaced via the SnackBar pattern
-/// already used by `McpSkillSection` so the failure copy stays
-/// consistent across the three apps.
+/// Account backups use a separate private repository. The host owns
+/// authenticated requests and the browser returns only a one-time proof.
 class GithubSyncExperimentalCard extends StatefulWidget {
   const GithubSyncExperimentalCard({
     this.onLoadStatus,
@@ -177,16 +154,22 @@ class GithubSyncExperimentalCard extends StatefulWidget {
     this.onConnect,
     this.onPushNow,
     this.onDisconnect,
-    this.appId = '',
+    this.apiBaseUrl,
     super.key,
   });
 
-  /// Originating app id (`editor` / `planner` / `portal`). Appended
-  /// to the GitHub App install URL as `state=app_<appId>` so the
-  /// backend `oauth_callback` can route the same-tab fallback back to
-  /// the launching app instead of the historical editor default
-  /// (0.1.128). Empty = no state appended (legacy behavior).
-  final String appId;
+  /// Trust the API origin the client contacts, including its public port.
+  final String? apiBaseUrl;
+
+  String? get callbackOrigin {
+    final api = Uri.tryParse(apiBaseUrl ?? '');
+    if (api == null ||
+        api.host.isEmpty ||
+        (api.scheme != 'https' && api.scheme != 'http')) {
+      return null;
+    }
+    return api.origin;
+  }
 
   /// `GET /api/v1/integrations/github/status/`. Returns the raw
   /// payload (`connected`, `install_url`, `repo_full_name`, etc.).
@@ -197,17 +180,8 @@ class GithubSyncExperimentalCard extends StatefulWidget {
   /// `repositories` list once an installation is wired.
   final Future<List<Map<String, dynamic>>> Function()? onListRepos;
 
-  /// `POST /api/v1/integrations/github/callback/`. Persists
-  /// installation id + chosen repo. The host calls this in two
-  /// places: (a) right after the GitHub App install redirect with
-  /// just `installation_id`; (b) when the user picks a repo from the
-  /// dropdown, including `repo_full_name` and `repo_default_branch`.
-  final Future<Map<String, dynamic>> Function({
-    required String installationId,
-    String? accountLogin,
-    String? repoFullName,
-    String? repoDefaultBranch,
-  })? onConnect;
+  /// Redeem an installation proof or select a repository on a verified link.
+  final Future<Map<String, dynamic>> Function(Map<String, dynamic>)? onConnect;
 
   /// `POST /api/v1/integrations/github/push/`. Returns the commit SHA
   /// or surfaces a `GithubSyncError` message via thrown exception.
@@ -237,12 +211,6 @@ class _GithubSyncExperimentalCardState
   bool _includeAssets = false;
   String? _lastCommitSha;
 
-  // 0.1.120: pop-up install flow. The closer detaches the
-  // postMessage listener and closes the orphaned popup window when
-  // the widget unmounts, so a stale reply can't fire against a
-  // disposed state. See `url_strategy_web.openPopupInstall` for
-  // the rationale (avoids the same-tab redirect that was racing
-  // a near-expiry Casdoor JWT and silently logging the user out).
   void Function()? _installPopupCloser;
 
   @override
@@ -274,21 +242,33 @@ class _GithubSyncExperimentalCardState
       if (!mounted) return;
       setState(() {
         _status = status;
-        _selectedRepo = status['repo_full_name']?.toString();
-        if (_selectedRepo != null && _selectedRepo!.isEmpty) {
-          _selectedRepo = null;
-        }
+        _repos = null;
+        _selectedRepo = null;
         _loading = false;
       });
-      if (status['connected'] == true && widget.onListRepos != null) {
+      if (_isConnected && widget.onListRepos != null) {
+        final selected = status['repo_full_name']?.toString() ?? '';
         try {
-          final repos = await widget.onListRepos!();
+          final repos = (await widget.onListRepos!())
+              .where((repo) => repo['private'] == true)
+              .toList();
           if (!mounted) return;
-          setState(() => _repos = repos);
+          final available = repos.any((repo) =>
+              repo['full_name'] == selected &&
+              repo['default_branch'] == status['repo_default_branch']);
+          setState(() {
+            _repos = repos;
+            if (available) _selectedRepo = selected;
+          });
+          if (selected.isNotEmpty && !available) {
+            _snackMessage(
+                AppLocalizations.of(context).githubSyncRepositoryUnavailable);
+          }
         } catch (_) {
-          // Repo listing can fail if the install token can't be
-          // refreshed (e.g. private key not yet provisioned). Leave
-          // _repos null so the UI shows the error chip below.
+          if (!mounted) return;
+          setState(() => _repos = const []);
+          _snackMessage(
+              AppLocalizations.of(context).githubSyncRepositoryUnavailable);
         }
       }
     } catch (error) {
@@ -306,26 +286,19 @@ class _GithubSyncExperimentalCardState
   Future<void> _selectRepo(String? fullName) async {
     if (fullName == null || fullName.isEmpty) return;
     if (widget.onConnect == null) return;
-    final installationId = _status?['installation_id']?.toString() ??
-        // Fall back to whatever is on the row already; the callback
-        // helper on the app side may keep the install id implicit.
-        '';
-    final defaultBranch = _repos
-            ?.firstWhere(
-              (r) => r['full_name']?.toString() == fullName,
-              orElse: () => const {},
-            )['default_branch']
-            ?.toString() ??
-        'main';
+    final installationId = _status?['installation_id']?.toString() ?? '';
+    if (installationId.isEmpty) {
+      _snackMessage(AppLocalizations.of(context).githubSyncAuthorizationFailed);
+      return;
+    }
     setState(() => _busy = true);
     try {
-      await widget.onConnect!(
-        installationId: installationId,
-        repoFullName: fullName,
-        repoDefaultBranch: defaultBranch,
-      );
+      await widget.onConnect!({
+        'installation_id': installationId,
+        'repo_full_name': fullName,
+      });
       if (!mounted) return;
-      setState(() => _selectedRepo = fullName);
+      setState(() => _lastCommitSha = null);
       await _refreshStatus();
     } catch (error) {
       _snackError(
@@ -346,11 +319,7 @@ class _GithubSyncExperimentalCardState
       if (!mounted) return;
       setState(() => _lastCommitSha = sha);
       final shortSha = sha.substring(0, sha.length < 8 ? sha.length : 8);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(AppLocalizations.of(context).githubSyncPushed(shortSha)),
-        ),
-      );
+      _snackMessage(AppLocalizations.of(context).githubSyncPushed(shortSha));
       await _refreshStatus();
     } catch (error) {
       _snackError(
@@ -374,6 +343,7 @@ class _GithubSyncExperimentalCardState
         _selectedRepo = null;
         _lastCommitSha = null;
       });
+      await _refreshStatus();
     } catch (error) {
       _snackError(
         (l10n, cause) => l10n.githubSyncDisconnectFailed(cause),
@@ -385,65 +355,36 @@ class _GithubSyncExperimentalCardState
   }
 
   void _openInstallUrl() {
-    var url = _installUrl;
-    if (url.isEmpty) {
-      _snackMessage(AppLocalizations.of(context).githubSyncInstallMissingUrl);
-      return;
-    }
-    final uri = Uri.tryParse(url);
-    if (uri == null || uri.scheme.isEmpty || uri.host.isEmpty) {
+    final uri = Uri.tryParse(_installUrl);
+    final origin = widget.callbackOrigin;
+    if (uri == null ||
+        uri.scheme != 'https' ||
+        uri.authority != 'github.com' ||
+        origin == null ||
+        widget.onConnect == null) {
       _snackMessage(AppLocalizations.of(context).githubSyncInstallInvalidUrl);
       return;
     }
-    // Carry the originating app through GitHub's state round-trip so
-    // the backend's same-tab fallback redirect lands back here
-    // instead of the editor default (see oauth_callback, 0.1.128).
-    if (widget.appId.isNotEmpty) {
-      url = uri.replace(queryParameters: {
-        ...uri.queryParameters,
-        'state': 'app_${widget.appId}',
-      }).toString();
-    }
-    // 0.1.120: popup-based install. The pre-refactor full-page
-    // redirect was costing the user their session — a long round
-    // trip through GitHub's UI plus a near-expiry Casdoor JWT meant
-    // the cold-booted SPA's first authenticated request hit 401 and
-    // the auth-error interceptor signed the user out (the "GH link
-    // logged me out, no logs on backend" bug). The popup keeps the
-    // SPA loaded; the install-callback page postMessages the
-    // install id back, we POST it to the backend straight from the
-    // existing `_selectRepo` flow.
-    _installPopupCloser?.call();
+    setState(() => _busy = true);
     _installPopupCloser = url_strategy.openPopupInstall(
-      url: url,
+      url: _installUrl,
+      callbackOrigin: origin,
       onInstallation: _handleInstallationCallback,
     );
+    if (_installPopupCloser == null) _handleInstallationCallback(const {});
   }
 
-  /// Wire-up for the postMessage payload from the install popup. See
-  /// `url_strategy_web.openPopupInstall` for the envelope shape; the
-  /// only field we strictly need is `installation_id`.
   Future<void> _handleInstallationCallback(Map<String, String> params) async {
     if (!mounted) return;
-    _installPopupCloser?.call();
     _installPopupCloser = null;
-    final installationId = params['installation_id'] ?? '';
-    if (installationId.isEmpty || widget.onConnect == null) {
-      // Either the popup closed without an install (user cancelled)
-      // or the host app isn't wired to accept callbacks. Either way
-      // a status refresh is the right next step — if the install
-      // really happened the backend already has it.
-      await _refreshStatus();
-      return;
-    }
-    setState(() => _busy = true);
     try {
-      await widget.onConnect!(
-        installationId: installationId,
-        accountLogin: params['account_login'],
-      );
-      if (!mounted) return;
-      await _refreshStatus();
+      if (params.isEmpty || widget.onConnect == null) {
+        _snackMessage(
+            AppLocalizations.of(context).githubSyncAuthorizationFailed);
+      } else {
+        await widget.onConnect!(params);
+      }
+      if (mounted) await _refreshStatus();
     } catch (error) {
       _snackError(
         (l10n, cause) => l10n.githubSyncInstallCompleteFailed(cause),
@@ -466,9 +407,7 @@ class _GithubSyncExperimentalCardState
 
   void _snackMessage(String message) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(message)),
-    );
+    showCopyableSnackBar(context, message);
   }
 
   Widget _buildDisconnectedActions(BuildContext context) {
@@ -480,6 +419,8 @@ class _GithubSyncExperimentalCardState
       children: [
         if (!hasInstallUrl)
           _DisabledHint(text: l10n.githubSyncInstallUrlMissingHelp)
+        else if (!kIsWeb)
+          _DisabledHint(text: l10n.githubSyncAuthorizeOnWeb)
         else ...[
           OutlinedButton.icon(
             onPressed: _busy ? null : _openInstallUrl,
@@ -534,6 +475,7 @@ class _GithubSyncExperimentalCardState
           )
         else
           DropdownButtonFormField<String>(
+            key: ValueKey((_selectedRepo, _busy)),
             initialValue: _selectedRepo,
             isExpanded: true,
             decoration: InputDecoration(
@@ -569,7 +511,8 @@ class _GithubSyncExperimentalCardState
           ),
         ),
         const SizedBox(height: 4),
-        Row(
+        Wrap(
+          spacing: 8,
           children: [
             FilledButton.icon(
               onPressed: (_busy || _selectedRepo == null) ? null : _pushNow,
@@ -582,7 +525,6 @@ class _GithubSyncExperimentalCardState
                   : const Icon(Icons.cloud_upload_outlined, size: 18),
               label: Text(l10n.githubSyncPushNow),
             ),
-            const SizedBox(width: 8),
             TextButton.icon(
               onPressed: _busy ? null : _disconnect,
               icon: const Icon(Icons.link_off, size: 18),
@@ -640,9 +582,11 @@ class _GithubSyncExperimentalCardState
                   color: theme.colorScheme.tertiary,
                 ),
                 const SizedBox(width: 6),
-                Text(
-                  l10n.githubSyncTitle,
-                  style: theme.textTheme.titleSmall,
+                Expanded(
+                  child: Text(
+                    l10n.githubSyncTitle,
+                    style: theme.textTheme.titleSmall,
+                  ),
                 ),
               ],
             ),

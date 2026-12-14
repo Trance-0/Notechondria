@@ -6,11 +6,21 @@
 /// notechondria_frontend;` file in that app.
 library notechondria_shared;
 
+export 'src/knowledge/knowledge_feed.dart'
+    show KnowledgeFeed, KnowledgeTab, KnowledgeBookmarkButton;
+export 'src/knowledge/knowledge_library.dart' show KnowledgeLibrary;
+export 'src/components/course_header.dart' show CourseHeader;
+export 'src/components/course_edit_dialog.dart' show showCourseCreateDialog, showCourseEditDialog;
+export 'src/components/knowledge_reader.dart' show KnowledgeReader;
+export 'src/settings/developer_menu.dart' show DeveloperMenu;
+export 'src/utils/archive_drafts.dart' show archiveDraftsWithAttachments, restoreArchiveDrafts;
+export 'src/utils/folder_recovery.dart' show localArchivePlannerData, recoverFolderPlannerData;
 export 'src/models/action_feedback.dart' show ActionFeedback;
 export 'src/models/api_debug_snapshot.dart' show ApiDebugSnapshot;
 
 export 'src/utils/blur_dialog.dart' show showBlurDialog;
 export 'src/utils/compact_timestamp.dart' show formatCompactTimestamp;
+export 'src/utils/file_types.dart' show imageFileTypes;
 export 'src/utils/format_bytes.dart' show formatBytes;
 export 'src/utils/local_data_ownership.dart'
     show resolveLocalDataOwner, LocalDataOwnership, LocalOwnerDecision;
@@ -23,16 +33,18 @@ export 'src/startup/startup_budget.dart'
         StartupRequestBudget,
         currentStartupBudget,
         kBackendStartupTimeout,
-        runWithStartupBudget;
+        runWithStartupBudget,
+        runOutsideStartupBudget,
+        isSessionRejected;
 export 'src/startup/startup_guard.dart'
     show StartupErrorWidget, StartupFailureApp, StartupGuard, runGuardedApp;
 export 'src/components/startup_failure_view.dart' show StartupFailureView;
 export 'src/components/copyable_feedback.dart'
-    show CopyMessageButton, copyMessageToClipboard, showCopyableSnackBar;
+    show CopyMessageButton, copyMessageToClipboard, writeMessageToClipboard, showCopyableSnackBar;
 export 'src/utils/ical_events.dart'
     show IcalEvent, IcalParseResult, parseIcalEvents;
 export 'src/startup/startup_log.dart'
-    show StartupOutcome, describeRequestFailure;
+    show StartupOutcome, describeRequestFailure, redactLogText;
 export 'src/components/load_error_banner.dart' show LoadErrorBanner;
 export 'src/components/wide_course_sidebar_section.dart'
     show WideCourseSidebarSection;
@@ -61,6 +73,8 @@ export 'src/utils/local_attachment_store.dart'
         LocalAttachmentStore,
         LocalAttachmentStoreException;
 
+export 'src/local_folder/handlers/attachments.dart' show sanitizeFileName, uniqueFileName;
+export 'src/local_folder/folder_archive_bridge.dart' show saveFolderArchive, saveDeviceArchive, saveKnowledgeFile, pickDeviceArchive;
 export 'src/local_folder/folder_fs.dart'
     show FolderErrorKind, FolderFs, FolderFsException, FolderPermission;
 export 'src/local_folder/folder_messages.dart'
@@ -129,7 +143,7 @@ export 'src/components/local_folder_sign_in_option.dart'
 export 'src/components/local_folder_status_card.dart'
     show LocalFolderStatusCard;
 export 'src/components/local_folder_reconnect_view.dart'
-    show LocalFolderChangeBanner, LocalFolderReconnectView;
+    show LocalFolderChangeBanner, LocalFolderReconnectView, LocalFolderSessionBanner;
 export 'src/components/auth_dialogs.dart'
     show AuthHub, EmailPasswordDialog, FeedbackText;
 export 'src/components/casdoor_link_challenge_dialog.dart'
@@ -152,7 +166,8 @@ export 'src/components/mcp_skill_section.dart'
     show GithubSyncExperimentalCard, McpSkillSection;
 export 'src/components/note_cover_image.dart' show NoteCoverImage;
 export 'src/components/install_banner.dart' show maybeShowInstallBanner;
-export 'src/components/storage_usage_card.dart' show StorageUsageCard;
+export 'src/components/storage_usage_card.dart'
+    show LocalArchiveActions, StorageUsageCard;
 export 'src/components/onboarding_tour.dart' show TourStep, showOnboardingTour;
 export 'src/l10n/app_localizations.dart' show AppLocalizations;
 export 'src/utils/locale_options.dart'

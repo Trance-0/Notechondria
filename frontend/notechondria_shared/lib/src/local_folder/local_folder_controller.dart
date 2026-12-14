@@ -91,8 +91,8 @@ class LocalFolderController extends ChangeNotifier {
       indexFlushDelay: indexFlushDelay,
       now: _now,
       log: log,
-      onProgress: notifyListeners,
-      onIndexChanged: notifyListeners,
+      onProgress: _notify,
+      onIndexChanged: _notify,
     );
   }
 
@@ -174,9 +174,19 @@ class LocalFolderController extends ChangeNotifier {
   LocalFolderFailure? get failure => _failure;
   DisconnectReason? get disconnectReason => _disconnectReason;
   FolderLocks get locks => platform.locks;
-  String get folderName => _record?.folderName ?? _folder?.name ?? '';
+  // A queued request still needs its 503 detail after the handle is gone.
+  String _disconnectedName = '';
+  String get folderName =>
+      _record?.folderName ?? _folder?.name ?? _disconnectedName;
   String get lockName => folderLockName(_record?.folderId ?? '');
   DateTime now() => _now();
+
+  /// Hosts reload their current lists without discarding an open editor.
+  Future<void> Function()? onExternalChange;
+  late final _changes = FolderChangeQueue(zone, _refreshExternal);
+  void Function()? _stopWatching;
+  DateTime? _lastFocus;
+  Future<ScanResult?>? _runningScan;
 
   LocalFolderTransport? _transport;
   StorageModeClient? _httpClient;
@@ -190,8 +200,8 @@ class LocalFolderController extends ChangeNotifier {
   /// The app's `http.Client` (`StorageModeClient`), created on first use
   /// over `http.Client()`, so in tests its inner client is the zone's
   /// (8.5).
-  http.Client get httpClient => _httpClient ??=
-      StorageModeClient(mode: () => _mode, local: transport);
+  http.Client get httpClient =>
+      _httpClient ??= StorageModeClient(mode: () => _mode, local: transport);
 
   /// "Folder busy: ..." while a chunked operation runs (6.2 R4).
   String? get busyLine => _busy;
@@ -202,8 +212,31 @@ class LocalFolderController extends ChangeNotifier {
     notifyListeners();
   }
 
+  void _notify() {
+    if (!_disposed) notifyListeners();
+  }
+
   void _setState(LocalFolderState next) {
+    if (_disposed) return;
     _state = next;
+    if (next != LocalFolderState.active) {
+      _stopWatching?.call();
+      _stopWatching = null;
+      _changes.clear();
+      _lastFocus = null;
+    } else if (_folder case final FolderWatchSource source
+        when onExternalChange != null) {
+      _stopWatching ??= source.watch(zone, onFocus, (paths) {
+        if (paths != null && paths.any(kScanDirectories.contains)) {
+          _changes.add(null);
+          return;
+        }
+        final relevant = paths
+            ?.where((p) => !p.endsWith('.crswap') && isIndexedPath(p))
+            .toSet();
+        if (relevant == null || relevant.isNotEmpty) _changes.add(relevant);
+      });
+    }
     if (next == LocalFolderState.active && _enterFolderOnActive) {
       _enterFolderOnActive = false;
       _mode = StorageMode.folder;
@@ -285,7 +318,8 @@ class LocalFolderController extends ChangeNotifier {
   /// revocation (`needsPermission`), `NotFoundError` on the root means the
   /// folder moved; anything else is `error`.
   void reportFolderError(Object error, {String process = 'read'}) {
-    if (error is FolderFsException && error.kind == FolderErrorKind.notAllowed) {
+    if (error is FolderFsException &&
+        error.kind == FolderErrorKind.notAllowed) {
       _setState(LocalFolderState.needsPermission);
     } else if (error is FolderFsException &&
         error.kind == FolderErrorKind.notFound &&
@@ -357,7 +391,12 @@ class LocalFolderController extends ChangeNotifier {
                 folderName, manifest.folderId, record.folderId));
         return;
       }
-      final journal = _journal = FolderJournal(folder, app: app, log: log);
+      final journal = _journal = FolderJournal(folder, app: app, log: log,
+          onApplied: (op, invalidate) {
+        if (!identical(folder, _folder)) return;
+        if (invalidate) _cache.invalidate(op.touchedPaths);
+        publishChanges(op.touchedPaths, opId: op.opId);
+      });
       try {
         final rolled = await rollForwardUnderLock(
             locks: locks, lockName: lockName, journal: journal);
@@ -407,17 +446,88 @@ class LocalFolderController extends ChangeNotifier {
 
   /// Rescan (6.4) and the verification rescan after startup (2.9). Keeps
   /// the state `active`; a failure moves it as [reportFolderError] does.
-  Future<ScanResult?> rescan({Set<String> changedPaths = const {}}) async {
+  Future<ScanResult?> rescan(
+      {Set<String> changedPaths = const {}, bool full = false}) async {
+    // Two scans cannot share one change log. Serialise a new explicit
+    // invalidation; an ordinary refresh can reuse the current scan.
+    while (_runningScan != null) {
+      try {
+        final previous = await _runningScan;
+        if (!full && changedPaths.isEmpty) return previous;
+      } catch (_) {
+        // The initiating refresh has already reported the failure.
+        return null;
+      }
+    }
     final journal = _journal;
-    if (_state != LocalFolderState.active || journal == null) return null;
+    if (_disposed || _state != LocalFolderState.active || journal == null)
+      return null;
     try {
-      final result = await _cache.scan(journal,
-          previous: _cache.index, changedPaths: changedPaths);
+      final pending = _runningScan = _cache.scan(journal,
+          previous: full ? null : _cache.index, changedPaths: changedPaths);
+      final result = await pending;
+      if (_disposed || !identical(journal, _journal)) return null;
       notifyListeners();
       return result;
     } catch (error) {
-      reportFolderError(error, process: 'rescan');
+      if (!_disposed && identical(journal, _journal))
+        reportFolderError(error, process: 'rescan');
       return null;
+    } finally {
+      _runningScan = null;
+    }
+  }
+
+  /// Browser lifecycle fallback when observation is unavailable or a
+  /// BroadcastChannel message was lost. Never prompt for permission here.
+  void onFocus() {
+    final now = _now();
+    final last = _lastFocus;
+    if (_disposed ||
+        _state != LocalFolderState.active ||
+        (last != null && now.difference(last) < const Duration(seconds: 5)))
+      return;
+    _lastFocus = now;
+    _changes.add(const {});
+  }
+
+  Future<void> _refreshExternal(Set<String>? paths,
+      {required bool fromTab, required bool scan}) async {
+    final root = _folder;
+    bool active() =>
+        !_disposed &&
+        root != null &&
+        identical(root, _folder) &&
+        _state == LocalFolderState.active;
+    if (root == null || !active()) return;
+    try {
+      final permission = await root.queryPermission();
+      if (!active()) return;
+      if (permission != FolderPermission.granted) {
+        _setState(LocalFolderState.needsPermission);
+        return;
+      }
+      final previous = index;
+      // A channel write already dropped the named entries, so a fresh
+      // listing will resolve them. Disk/focus updates also need a scan.
+      if (scan) {
+        final result =
+            await rescan(changedPaths: paths ?? const {}, full: paths == null);
+        if (!active() || result == null) return;
+        final files = result.index.files;
+        if (!fromTab &&
+            paths != null &&
+            previous != null &&
+            files.length == previous.files.length &&
+            files.entries.every((e) {
+              final before = previous.files[e.key];
+              return before?.size == e.value.size &&
+                  before?.lastModified == e.value.lastModified;
+            })) return;
+      }
+      if (active()) await onExternalChange?.call();
+    } on FolderFsException catch (error) {
+      if (active()) reportFolderError(error, process: 'rescan');
     }
   }
 
@@ -491,8 +601,8 @@ class LocalFolderController extends ChangeNotifier {
       CopyCheck.same || CopyCheck.moved => await _accept(picked),
       CopyCheck.looksLikeCopy => PickLooksLikeCopy(
           LocalFolderMessages.looksLikeCopy(picked.name, other!.name)),
-      CopyCheck.needsAccess => PickMayBeCopy(
-          LocalFolderMessages.mayBeCopy(picked.name, other!.name)),
+      CopyCheck.needsAccess =>
+        PickMayBeCopy(LocalFolderMessages.mayBeCopy(picked.name, other!.name)),
     };
   }
 
@@ -517,7 +627,8 @@ class LocalFolderController extends ChangeNotifier {
     if (other == null || picked == null) return const PickCancelled();
     final pending = other.requestPermission(write: false);
     if (await pending != FolderPermission.granted) {
-      return PickMayBeCopy(LocalFolderMessages.mayBeCopy(picked.name, other.name));
+      return PickMayBeCopy(
+          LocalFolderMessages.mayBeCopy(picked.name, other.name));
     }
     final check =
         await readOtherForCopyCheck(other, folderId: _record!.folderId);
@@ -691,17 +802,8 @@ class LocalFolderController extends ChangeNotifier {
           'manifest.json; confirm the count first.');
     }
     final folder = pick.folder;
-    var folderId = pick.manifest?.folderId;
-    if (folderId == null) {
-      folderId = newUuidV4();
-      for (final file in initialFolderFiles(
-          folderId: folderId, appVersion: appVersion, now: _now())) {
-        if (file.path == kReadmePath && await folder.stat(kReadmePath) != null) {
-          continue;
-        }
-        await folder.writeText(file.path, file.text);
-      }
-    }
+    final folderId = pick.manifest?.folderId ??
+        await initializeConnectPick(pick, appVersion: appVersion, now: _now());
     final record = StorageModeRecord(
       folderId: folderId,
       folderName: folder.name,
@@ -724,6 +826,7 @@ class LocalFolderController extends ChangeNotifier {
     _record = record;
     _folder = folder;
     _mode = StorageMode.folder;
+    _disconnectedName = '';
     _disconnectReason = null;
     connectedElsewhere = null;
     _setState(LocalFolderState.opening);
@@ -754,16 +857,46 @@ class LocalFolderController extends ChangeNotifier {
     if (record != null) await _forgetHandle(record.folderId);
     _channel.post({'op': kChangeOpDisconnect, 'folder_id': record?.folderId});
     _mode = StorageMode.browserOrCloud;
+    _disconnectedName = folderName;
+    _record = null;
+    connectedElsewhere = null;
     _folder = null;
     _journal = null;
     _cache.setIndex(null);
     notifyListeners();
   }
 
+  /// Only path names cross the channel. No note text or folder handles.
+  void publishChanges(Iterable<String> paths, {String? opId}) {
+    if (_disposed || _record == null) return;
+    _channel.post({
+      'op': kChangeOpWrite,
+      'op_id': opId ?? newUuidV4(),
+      'folder_id': _record!.folderId,
+      'paths': paths.toList(growable: false),
+    });
+  }
+
   void _onMessage(Map<String, Object?> message) {
     final op = message['op'];
     if (_mode == StorageMode.folder) {
-      if (op == kChangeOpDisconnect &&
+      if (op == kChangeOpWrite &&
+          message['folder_id'] == _record?.folderId &&
+          message['paths'] is List &&
+          message['op_id'] is String) {
+        final paths =
+            (message['paths'] as List).whereType<String>().where((path) {
+          try {
+            splitFolderPath(path);
+            return isIndexedPath(path);
+          } on FolderFsException {
+            return false;
+          }
+        }).toSet();
+        if (paths.isEmpty) return;
+        _cache.invalidate(paths);
+        if (onExternalChange != null) _changes.add(paths, fromTab: true);
+      } else if (op == kChangeOpDisconnect &&
           message['folder_id'] == _record?.folderId) {
         _disconnectReason = DisconnectReason.otherTab;
         _setState(LocalFolderState.disconnected);
@@ -779,8 +912,14 @@ class LocalFolderController extends ChangeNotifier {
     }
   }
 
+  bool _disposed = false;
+
   @override
   void dispose() {
+    _disposed = true;
+    _stopWatching?.call();
+    _changes.clear();
+    onExternalChange = null;
     _cache.cancelFlush();
     _subscription?.cancel();
     _channel.close();

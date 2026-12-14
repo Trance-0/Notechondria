@@ -16,52 +16,32 @@ extension _AppShellLocalArchiveX on _AppShellState {
   /// inspect who the archive came from.
   Future<void> _exportLocalArchive() async {
     try {
+      final folder = _folder;
+      if (inFolderMode && folder != null) {
+        await saveFolderArchive(folder, context: context);
+        return;
+      }
       final username = _profile?['username']?.toString() ?? 'editor';
       final suggestedName = 'notechondria-editor-$username.nchron';
-      final archiveBytes = writeLocalArchive(
-        LocalArchiveInput(
-          app: LocalArchiveApp.editor,
-          appVersion: _kAppVersion,
-          profile: {
-            if (_profile?['username'] != null)
-              'username': _profile!['username'],
-            if (_profile?['email'] != null) 'email': _profile!['email'],
-            if (_profile?['first_name'] != null)
-              'first_name': _profile!['first_name'],
-            if (_profile?['last_name'] != null)
-              'last_name': _profile!['last_name'],
-            if (_settings?['motto'] != null) 'motto': _settings!['motto'],
-            if (_settings?['social_link'] != null)
-              'social_link': _settings!['social_link'],
-            if (_profile?['image_url'] != null)
-              'image_url': _profile!['image_url'],
-          },
-          settings: _settings ?? const {},
-          localSettings: _localSettings,
-          stats: _localStats,
-          cache: _localCache,
-          courses: _localCourses,
-          drafts: _localDrafts,
-          logs: uiLogs,
-        ),
+      final input = LocalArchiveInput(
+        app: LocalArchiveApp.editor,
+        appVersion: _kAppVersion,
+        profile: LocalArchiveInput.profileFields(_profile, _settings),
+        settings: _settings ?? const {},
+        localSettings: _localSettings,
+        stats: _localStats,
+        cache: _localCache,
+        courses: _localCourses,
+        drafts: await archiveDraftsWithAttachments(_localDrafts),
+        logs: uiLogs,
       );
-      final location = await getSaveLocation(
-        suggestedName: suggestedName,
-        acceptedTypeGroups: [
-          XTypeGroup(
-            label: AppLocalizations.of(context).localArchiveTypeLabel,
-            extensions: const ['nchron', 'zip'],
-          ),
-        ],
-      );
-      if (location == null) return;
-      final file = XFile.fromData(archiveBytes,
-          name: suggestedName, mimeType: 'application/zip');
-      await file.saveTo(location.path);
+      if (!mounted) return;
+      final size = await saveDeviceArchive(context, input, suggestedName);
+      if (size == null || !mounted) return;
       showMessage(
         'Local user data exported: '
         'Editor.LocalStore/export_zip \u2014 $suggestedName written '
-        '(${archiveBytes.length} bytes).',
+        '($size bytes).',
       );
       log(
         level: DebugLogLevel.info,
@@ -69,7 +49,7 @@ extension _AppShellLocalArchiveX on _AppShellState {
         message: 'Local user data exported: '
             'Editor.LocalStore/export_zip \u2014 '
             'wrote $suggestedName to disk '
-            '(${archiveBytes.length} bytes, '
+            '($size bytes, '
             '${_localCourses.length} course(s), '
             '${_localDrafts.length} draft(s)).',
       );
@@ -94,84 +74,22 @@ extension _AppShellLocalArchiveX on _AppShellState {
   /// `_LocalAppStore`.
   Future<void> _restoreFromLocalImport() async {
     try {
-      final picked = await openFile(acceptedTypeGroups: [
-        XTypeGroup(
-          label: AppLocalizations.of(context).localArchiveTypeLabel,
-          extensions: const ['nchron', 'zip', 'env'],
-        ),
-      ]);
-      if (picked == null) return;
-      final bytes = await picked.readAsBytes();
-
-      // Sniff for legacy .env first so pre-0.1.38 downloads still work.
-      final legacy = tryReadLegacyEnvConfig(bytes);
-      if (legacy != null) {
-        final proceed = await _confirmWithDelay(
-          title: 'Restore from legacy config?',
-          message: 'Legacy .env config detected. Only API_BASE_URL / '
-              'API_KEY_PREFIX will be applied; local drafts, categories, '
-              'and cache stay as they are. Continue?',
-          confirmLabel: 'Import',
-        );
-        if (!proceed) return;
-        final apiBase = legacy['API_BASE_URL']?.trim();
-        if (apiBase != null && apiBase.isNotEmpty) {
-          await _applyLocalAppSettings({'api_base_url': apiBase});
-        }
-        log(
-          level: DebugLogLevel.info,
-          source: 'Editor.LocalStore/restore_from_import',
-          message: 'Legacy .env imported: '
-              'Editor.LocalStore/restore_from_import \u2014 '
-              '${legacy.length} key(s) applied from config file.',
-        );
-        showMessage(
-          'Legacy config imported: '
-          'Editor.LocalStore/restore_from_import \u2014 '
-          '${legacy.length} key(s) applied.',
-        );
-        return;
-      }
-
-      final parsed = readLocalArchive(bytes);
-      if (!parsed.ok) {
-        showMessage(parsed.errorMessage!);
-        log(
-          level: DebugLogLevel.error,
-          source: 'Editor.LocalStore/restore_from_import',
-          message: parsed.errorMessage!,
-        );
-        return;
-      }
-
-      final counts = parsed.counts;
-      final summary = [
-        '${counts['courses'] ?? parsed.courses.length} categor(ies)',
-        '${counts['drafts'] ?? parsed.drafts.length} draft(s)',
-        if ((counts['queued_attachments'] ?? 0) > 0)
-          '${counts['queued_attachments']} queued attachment(s)',
-        '${counts['logs'] ?? parsed.logs.length} log line(s)',
-      ].join(', ');
-      final exporterApp = parsed.manifestApp?.tag ?? 'unknown';
-      final exportedAt = parsed.exportedAt?.toLocal().toIso8601String() ?? '';
-      final proceed = await _confirmWithDelay(
-        title: 'Restore local data?',
-        message: 'Archive produced by $exporterApp app ($exportedAt) '
-            'contains: $summary. '
-            'Continuing will REPLACE your current local drafts, '
-            'categories, and cached data with the archive contents.',
-        confirmLabel: 'Replace',
-        delaySeconds: 5,
+      final account = _token;
+      final result = await pickDeviceArchive(
+        context,
+        currentSettings: _localSettings,
+        username: account == null ? null : _profile?['username']?.toString() ?? '',
+        sessionUnchanged: () => mounted && !inFolderMode && account == _token,
+        applySettings: _applyLocalAppSettings,
+        loadSession: _LocalAppStore.loadSession,
       );
-      if (!proceed) return;
-
-      // Apply buckets. We mutate the in-memory state fields directly
-      // (Dart extensions can't call `setState` because it's
-      // `@protected`), then trigger a single rebuild via the
-      // `refreshState` wrapper left on `_AppShellState`.
+      if (!mounted || result == null) return;
+      final parsed = result.parsed;
+      final summary = result.summary;
+      final exporterApp = parsed.manifestApp?.tag ?? 'unknown';
       _localSettings = {
         ..._LocalAppStore.defaultSettings(),
-        ...parsed.localSettings,
+        ...result.settings,
       };
       _localStats = {
         ..._LocalAppStore.defaultStats(),
@@ -182,7 +100,7 @@ extension _AppShellLocalArchiveX on _AppShellState {
         ...parsed.cache,
       };
       _localCourses = parsed.courses;
-      _localDrafts = parsed.drafts;
+      _localDrafts = result.drafts;
       uiLogs
         ..clear()
         ..addAll(parsed.logs);

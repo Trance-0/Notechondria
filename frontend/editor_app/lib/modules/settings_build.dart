@@ -26,22 +26,24 @@ extension _SettingsPageBuildX on _SettingsPageState {
     return Column(children: [card, const SizedBox(height: 12), signedIn]);
   }
 
-  /// Signed-out variant: Sign-up + Login on the same row (equal-width
-  /// FilledButtons), then two full-width pill buttons for the
-  /// third-party providers ("Continue with Google" / "Continue with
-  /// GitHub"). Each OAuth button spans the full row so it's easy to
-  /// hit on mobile and reads as a primary CTA.
+  (String, String) get _avatarUrls {
+    String resolve(String key) => _resolveRemoteUrl(
+        (widget.profile?[key] ?? widget.settings?[key] ?? '').toString(),
+        apiBaseUrl: widget.apiBaseUrl);
+    final primary = resolve('avatar_url');
+    final upload = resolve('image_upload_url');
+    if (primary.isEmpty)
+      return (upload.isEmpty ? resolve('image_url') : upload, '');
+    return (primary, upload);
+  }
+
   Widget _buildSignedInAccount(BuildContext context) {
     final l10n = AppLocalizations.of(context);
     final scheme = Theme.of(context).colorScheme;
     final username = widget.profile?['username']?.toString() ?? l10n.commonUser;
     final displayName = widget.profile?['display_name']?.toString() ?? username;
     final email = widget.profile?['email']?.toString() ?? '';
-    final avatarUrl = widget.profile?['image_url']?.toString() ??
-        widget.settings?['image_url']?.toString();
-    final resolvedAvatar = avatarUrl != null && avatarUrl.isNotEmpty
-        ? _resolveRemoteUrl(avatarUrl, apiBaseUrl: widget.apiBaseUrl)
-        : '';
+    final (resolvedAvatar, fallbackAvatar) = _avatarUrls;
     return Column(
       children: [
         Card(
@@ -52,6 +54,7 @@ extension _SettingsPageBuildX on _SettingsPageState {
                 leading: _RemoteAvatar(
                   radius: 20,
                   imageUrl: resolvedAvatar,
+                  fallbackImageUrl: fallbackAvatar,
                   fallbackLabel: username,
                 ),
                 title: Text(
@@ -144,19 +147,9 @@ extension _SettingsPageBuildX on _SettingsPageState {
     );
   }
 
-  // ↓ The block below was the old in-line auth surface. Marked as
-  //   dead code in 0.1.120; see AuthHub for the live implementation.
-  //   Kept in this commit purely to make the diff easier to read;
-  //   the next maintenance round can delete it outright.
-  // ignore: unused_element
-
   Widget _buildProfileFields(BuildContext context) {
     final l10n = AppLocalizations.of(context);
-    final avatarUrl = widget.profile?['image_url']?.toString() ??
-        widget.settings?['image_url']?.toString();
-    final resolvedAvatar = avatarUrl != null && avatarUrl.isNotEmpty
-        ? _resolveRemoteUrl(avatarUrl, apiBaseUrl: widget.apiBaseUrl)
-        : '';
+    final (resolvedAvatar, fallbackAvatar) = _avatarUrls;
     final username = widget.profile?['username']?.toString() ?? l10n.commonUser;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -164,10 +157,12 @@ extension _SettingsPageBuildX on _SettingsPageState {
         Row(
           children: [
             GestureDetector(
-              onTap: () => _previewAvatar(resolvedAvatar, username),
+              onTap: () =>
+                  _previewAvatar(resolvedAvatar, fallbackAvatar, username),
               child: _RemoteAvatar(
                 radius: 32,
                 imageUrl: resolvedAvatar,
+                fallbackImageUrl: fallbackAvatar,
                 fallbackLabel: username,
               ),
             ),
@@ -196,16 +191,14 @@ extension _SettingsPageBuildX on _SettingsPageState {
                 ],
               ),
             ),
-            TextButton.icon(
-              onPressed: _uploadingAvatar ? null : _handleAvatarUpload,
-              icon: const Icon(Icons.camera_alt_outlined, size: 18),
-              label: Text(
-                _uploadingAvatar
-                    ? l10n.commonUploading
-                    : l10n.settingsChangeAvatar,
-              ),
-            ),
           ],
+        ),
+        TextButton.icon(
+          onPressed: _uploadingAvatar ? null : _handleAvatarUpload,
+          icon: const Icon(Icons.camera_alt_outlined, size: 18),
+          label: Text(
+            _uploadingAvatar ? l10n.commonUploading : l10n.settingsChangeAvatar,
+          ),
         ),
         const SizedBox(height: 16),
         Row(
@@ -272,7 +265,7 @@ extension _SettingsPageBuildX on _SettingsPageState {
     );
   }
 
-  void _previewAvatar(String imageUrl, String username) {
+  void _previewAvatar(String imageUrl, String fallbackUrl, String username) {
     if (imageUrl.isEmpty) return;
     final l10n = AppLocalizations.of(context);
     showDialog<void>(
@@ -293,11 +286,11 @@ extension _SettingsPageBuildX on _SettingsPageState {
             ),
             ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 400, maxHeight: 400),
-              child: Image(
-                image: folderAwareImageProvider(imageUrl,
-                    folder: _EditorFolder.current),
+              child: _RemoteMedia(
+                imageUrl: imageUrl,
+                fallbackUrl: fallbackUrl,
                 fit: BoxFit.contain,
-                errorBuilder: (_, __, ___) => const Padding(
+                fallback: const Padding(
                   padding: EdgeInsets.all(32),
                   child: Icon(Icons.broken_image_outlined, size: 64),
                 ),

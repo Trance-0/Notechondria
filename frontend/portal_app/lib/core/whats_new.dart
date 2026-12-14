@@ -42,59 +42,19 @@ const _kFeatureUpdates = <FeatureUpdate>[
     icon: Icons.language_outlined,
   ),
   FeatureUpdate(
-    version: '0.1.158',
-    title: 'A richer Activity calendar',
-    description: 'Switch the calendar between 3 days, 1 week and 1 month, '
-        'zoom the timeline with Ctrl/⌘ + scroll, long-press-drag to create '
-        'an event, and tap an event to see its details.',
-    icon: Icons.calendar_view_week_outlined,
-  ),
-  FeatureUpdate(
-    version: '0.1.158',
-    title: 'Browse and sort public notes',
-    description: 'The Learner feed now shows public notes (even when signed '
-        'out) with filters for scope, newest / oldest / most popular, and a '
-        'time window.',
-    icon: Icons.sort_outlined,
-  ),
-  FeatureUpdate(
-    version: '0.1.162',
-    title: 'A real month view',
-    description: 'The 1-month calendar is now a month grid: each day shows '
-        'its top events at a glance, with a +N overflow — tap a day to add '
-        'an event, tap an event for details.',
-    icon: Icons.calendar_month_outlined,
-  ),
-  FeatureUpdate(
-    version: '0.1.162',
-    title: 'Plan without an account',
-    description: 'You can now create activities while signed out or '
-        'offline — they stay on this device and appear in the calendar and '
-        'todo list next to your cloud events.',
-    icon: Icons.event_available_outlined,
-  ),
-  FeatureUpdate(
-    version: '0.1.163',
-    title: 'Drag to create events',
-    description: 'On the 3-day and week calendar, drag down a day column to '
-        'draw an event over the exact time span you want — just like Google '
-        'Calendar.',
-    icon: Icons.drag_indicator_outlined,
-  ),
-  FeatureUpdate(
-    version: '0.1.163',
-    title: 'A tidier activity heatmap',
-    description: 'The contribution heatmap now scales to fit your screen '
-        'width on both phone and desktop instead of overflowing.',
-    icon: Icons.grid_view_outlined,
-  ),
-  FeatureUpdate(
     version: '0.1.199',
     title: 'Copy any message',
     description: 'Warnings, errors, and confirmations are selectable and have a '
         'Copy button, and the debug log now records each startup step '
         'with its timing.',
     icon: Icons.copy_all_outlined,
+  ),
+  FeatureUpdate(
+    version: '0.1.204',
+    title: 'Your reading library',
+    description: 'Browse notes and posts by topic, save bookmarks, and '
+        'revisit what you have read in History. Find your drafts in My notes.',
+    icon: Icons.bookmarks_outlined,
   ),
 ];
 

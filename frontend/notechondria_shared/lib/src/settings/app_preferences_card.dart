@@ -103,14 +103,19 @@ class AppPreferencesCard extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         DropdownButtonFormField<String>(
+          isExpanded: true,
           initialValue: editorMode,
           items: kEditorModes
-              .map((entry) => DropdownMenuItem<String>(
-                    value: entry.key,
-                    child: Text(entry.key == 'P'
+              .map(
+                (entry) => DropdownMenuItem<String>(
+                  value: entry.key,
+                  child: Text(
+                    entry.key == 'P'
                         ? l10n.prefsEditorPlain
-                        : l10n.prefsEditorMarkdown),
-                  ))
+                        : l10n.prefsEditorMarkdown,
+                  ),
+                ),
+              )
               .toList(),
           onChanged: (value) {
             if (value != null) onEditorModeChanged(value);
@@ -121,52 +126,75 @@ class AppPreferencesCard extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 12),
-        Row(
-          children: [
-            Expanded(
-              child: DropdownButtonFormField<String>(
-                initialValue: themePreset,
-                items: kThemePresetEntries.entries
-                    .map((entry) => DropdownMenuItem<String>(
-                          value: entry.key,
-                          child: Text(entry.value),
-                        ))
-                    .toList(),
-                onChanged: (value) {
-                  if (value != null) onThemePresetChanged(value);
-                },
-                decoration: InputDecoration(
-                  labelText: l10n.prefsThemePreset,
-                  border: const OutlineInputBorder(),
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final narrow = constraints.maxWidth < 380;
+            return Flex(
+              direction: narrow ? Axis.vertical : Axis.horizontal,
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: narrow
+                  ? CrossAxisAlignment.stretch
+                  : CrossAxisAlignment.center,
+              children: [
+                Flexible(
+                  flex: narrow ? 0 : 1,
+                  child: DropdownButtonFormField<String>(
+                    isExpanded: true,
+                    initialValue: themePreset,
+                    items: kThemePresetEntries.entries
+                        .map(
+                          (entry) => DropdownMenuItem<String>(
+                            value: entry.key,
+                            child: Text(entry.value),
+                          ),
+                        )
+                        .toList(),
+                    onChanged: (value) {
+                      if (value != null) onThemePresetChanged(value);
+                    },
+                    decoration: InputDecoration(
+                      labelText: l10n.prefsThemePreset,
+                      border: const OutlineInputBorder(),
+                    ),
+                  ),
                 ),
-              ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: DropdownButtonFormField<String>(
-                initialValue: themeMode,
-                items: [
-                  DropdownMenuItem(
-                      value: 'S', child: Text(l10n.prefsThemeModeSystem)),
-                  DropdownMenuItem(
-                      value: 'L', child: Text(l10n.prefsThemeModeLight)),
-                  DropdownMenuItem(
-                      value: 'D', child: Text(l10n.prefsThemeModeDark)),
-                ],
-                onChanged: (value) {
-                  if (value != null) onThemeModeChanged(value);
-                },
-                decoration: InputDecoration(
-                  labelText: l10n.prefsThemeMode,
-                  border: const OutlineInputBorder(),
+                const SizedBox(width: 12, height: 12),
+                Flexible(
+                  flex: narrow ? 0 : 1,
+                  child: DropdownButtonFormField<String>(
+                    isExpanded: true,
+                    initialValue: themeMode,
+                    items: [
+                      DropdownMenuItem(
+                        value: 'S',
+                        child: Text(l10n.prefsThemeModeSystem),
+                      ),
+                      DropdownMenuItem(
+                        value: 'L',
+                        child: Text(l10n.prefsThemeModeLight),
+                      ),
+                      DropdownMenuItem(
+                        value: 'D',
+                        child: Text(l10n.prefsThemeModeDark),
+                      ),
+                    ],
+                    onChanged: (value) {
+                      if (value != null) onThemeModeChanged(value);
+                    },
+                    decoration: InputDecoration(
+                      labelText: l10n.prefsThemeMode,
+                      border: const OutlineInputBorder(),
+                    ),
+                  ),
                 ),
-              ),
-            ),
-          ],
+              ],
+            );
+          },
         ),
         if (currentLocale != null && onLocaleChanged != null) ...[
           const SizedBox(height: 12),
           DropdownButtonFormField<String>(
+            isExpanded: true,
             initialValue: kLocaleOptions.any((o) => o.value == currentLocale)
                 ? currentLocale
                 : 'system',
@@ -174,9 +202,11 @@ class AppPreferencesCard extends StatelessWidget {
               for (final opt in kLocaleOptions)
                 DropdownMenuItem<String>(
                   value: opt.value,
-                  child: Text(opt.value == 'system'
-                      ? l10n.settingsLanguageSystem
-                      : opt.label),
+                  child: Text(
+                    opt.value == 'system'
+                        ? l10n.settingsLanguageSystem
+                        : opt.label,
+                  ),
                 ),
             ],
             onChanged: (value) {
@@ -212,27 +242,30 @@ class AppPreferencesCard extends StatelessWidget {
             onTap: onReplayTour,
           ),
         ],
-        const SizedBox(height: 12),
-        Tooltip(
-          message: isAuthenticated ? l10n.prefsApiBaseLockTooltip : '',
-          child: TextField(
-            controller: apiBaseController,
-            enabled: !isAuthenticated,
-            decoration: InputDecoration(
-              labelText: l10n.prefsApiBaseUrl,
-              // Default hint shows a full example so users know both
-              // the scheme and the required `/api/v1` suffix. Callers
-              // can override via `apiBaseHintText` if they ship a
-              // host-specific default.
-              hintText:
-                  apiBaseHintText ?? 'https://your-backend.example.com/api/v1',
-              helperText: isAuthenticated
-                  ? l10n.prefsApiBaseLocked
-                  : (apiBaseHelperText ?? l10n.prefsApiBaseHelper),
-              border: const OutlineInputBorder(),
+        if (offlineMode != null) ...[
+          const SizedBox(height: 12),
+          Tooltip(
+            message: isAuthenticated ? l10n.prefsApiBaseLockTooltip : '',
+            child: TextField(
+              controller: apiBaseController,
+              enabled: !isAuthenticated,
+              decoration: InputDecoration(
+                labelText: l10n.prefsApiBaseUrl,
+                // Default hint shows a full example so users know both
+                // the scheme and the required `/api/v1` suffix. Callers
+                // can override via `apiBaseHintText` if they ship a
+                // host-specific default.
+                hintText: apiBaseHintText ??
+                    'https://your-backend.example.com/api/v1',
+                helperMaxLines: 4,
+                helperText: isAuthenticated
+                    ? l10n.prefsApiBaseLocked
+                    : (apiBaseHelperText ?? l10n.prefsApiBaseHelper),
+                border: const OutlineInputBorder(),
+              ),
             ),
           ),
-        ),
+        ],
       ],
     );
   }

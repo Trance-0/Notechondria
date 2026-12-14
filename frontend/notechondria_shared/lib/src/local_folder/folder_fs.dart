@@ -213,3 +213,19 @@ Future<void> removeIfPresent(FolderFs fs, String path,
     if (e.kind != FolderErrorKind.notFound) rethrow;
   }
 }
+
+/// Reads in flight at once where a route reads many files (a search, or a
+/// listing that finds many new notes). Chromium's folder backend answers
+/// parallel reads faster than reads one after another.
+const int kFolderReadBatch = 32;
+
+/// [read] for every item, [kFolderReadBatch] at a time, in item order.
+Future<List<T>> readInBatches<S, T>(
+    List<S> items, Future<T> Function(S item) read) async {
+  final out = <T>[];
+  for (var i = 0; i < items.length; i += kFolderReadBatch) {
+    out.addAll(await Future.wait(
+        [for (final item in items.skip(i).take(kFolderReadBatch)) read(item)]));
+  }
+  return out;
+}

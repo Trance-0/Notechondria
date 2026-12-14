@@ -112,8 +112,7 @@ class HttpNotechondriaClient
             : const <String, dynamic>{},
         storageLabel:
             storageMap is Map ? (storageMap['label']?.toString() ?? '') : '',
-        minFrontendVersion:
-            parsed['min_frontend_version']?.toString() ?? '',
+        minFrontendVersion: parsed['min_frontend_version']?.toString() ?? '',
       );
     } catch (error) {
       return HandshakeResult.failure(
@@ -210,29 +209,6 @@ class HttpNotechondriaClient
       token: token,
       payload: {'target': target},
     );
-    return Map<String, dynamic>.from(
-      await decode(response, uri: uri, method: 'POST'),
-    );
-  }
-
-  @override
-  Future<Map<String, dynamic>> setCourseGit(
-    String token,
-    int courseId,
-    Map<String, dynamic> payload,
-  ) async {
-    final uri = _uri('/courses/$courseId/git/');
-    final response = await _put(uri, token: token, payload: payload);
-    return Map<String, dynamic>.from(
-      await decode(response, uri: uri, method: 'PUT'),
-    );
-  }
-
-  @override
-  Future<Map<String, dynamic>> importCourseGit(
-      String token, int courseId) async {
-    final uri = _uri('/courses/$courseId/git/import/');
-    final response = await _post(uri, token: token);
     return Map<String, dynamic>.from(
       await decode(response, uri: uri, method: 'POST'),
     );
@@ -414,99 +390,6 @@ class HttpNotechondriaClient
   }
 
   @override
-  Future<List<Map<String, dynamic>>> getActivity({String? token}) async {
-    final uri = _uri('/activity/');
-    final response = await _get(uri, token: token);
-    final data =
-        await decode(response, uri: uri, method: 'GET') as List<dynamic>;
-    return data.map((item) => Map<String, dynamic>.from(item as Map)).toList();
-  }
-
-  @override
-  Future<Map<String, dynamic>> getActivityWeek(
-    String token, {
-    String? startDate,
-    int? days,
-  }) async {
-    final uri = _uri('/activity/week/').replace(
-      queryParameters: {
-        if (startDate != null && startDate.isNotEmpty) 'start_date': startDate,
-        if (days != null) 'days': days.toString(),
-      },
-    );
-    final response = await _get(uri, token: token);
-    return Map<String, dynamic>.from(
-      await decode(response, uri: uri, method: 'GET'),
-    );
-  }
-
-  @override
-  Future<List<Map<String, dynamic>>> getCalendarFeeds(String token) async {
-    final uri = _uri('/calendar-feeds/');
-    final response = await _get(uri, token: token);
-    final data =
-        await decode(response, uri: uri, method: 'GET') as List<dynamic>;
-    return data.map((item) => Map<String, dynamic>.from(item as Map)).toList();
-  }
-
-  @override
-  Future<Map<String, dynamic>> createCalendarFeed(
-    String token,
-    Map<String, dynamic> payload,
-  ) async {
-    final uri = _uri('/calendar-feeds/');
-    final response = await _post(uri, token: token, payload: payload);
-    return Map<String, dynamic>.from(
-      await decode(response, uri: uri, method: 'POST'),
-    );
-  }
-
-  @override
-  Future<Map<String, dynamic>> updateCalendarFeed(
-    String token,
-    int feedId,
-    Map<String, dynamic> payload,
-  ) async {
-    final uri = _uri('/calendar-feeds/$feedId/');
-    final response = await _patch(uri, token: token, payload: payload);
-    return Map<String, dynamic>.from(
-      await decode(response, uri: uri, method: 'PATCH'),
-    );
-  }
-
-  @override
-  Future<void> deleteCalendarFeed(String token, int feedId) async {
-    final uri = _uri('/calendar-feeds/$feedId/');
-    final response = await _delete(uri, token: token);
-    await decode(response, uri: uri, method: 'DELETE');
-  }
-
-  @override
-  Future<Map<String, dynamic>> startNoteSession(
-    String token,
-    Map<String, dynamic> payload,
-  ) async {
-    final uri = _uri('/note-sessions/');
-    final response = await _post(uri, token: token, payload: payload);
-    return Map<String, dynamic>.from(
-      await decode(response, uri: uri, method: 'POST'),
-    );
-  }
-
-  @override
-  Future<Map<String, dynamic>> updateNoteSession(
-    String token,
-    int sessionId,
-    Map<String, dynamic> payload,
-  ) async {
-    final uri = _uri('/note-sessions/$sessionId/');
-    final response = await _patch(uri, token: token, payload: payload);
-    return Map<String, dynamic>.from(
-      await decode(response, uri: uri, method: 'PATCH'),
-    );
-  }
-
-  @override
   Future<Map<String, dynamic>> subscribeCourse(
       String token, int courseId) async {
     final uri = _uri('/courses/$courseId/subscribe/');
@@ -523,15 +406,6 @@ class HttpNotechondriaClient
     final response = await _delete(uri, token: token);
     return Map<String, dynamic>.from(
       await decode(response, uri: uri, method: 'DELETE'),
-    );
-  }
-
-  @override
-  Future<Map<String, dynamic>> openCourse(String token, int courseId) async {
-    final uri = _uri('/courses/$courseId/open/');
-    final response = await _post(uri, token: token);
-    return Map<String, dynamic>.from(
-      await decode(response, uri: uri, method: 'POST'),
     );
   }
 
@@ -783,31 +657,10 @@ class HttpNotechondriaClient
           filename: file.name,
         ),
       );
-    final streamed = await send(
-        'PATCH', uri, () => _httpClient.send(request).then(http.Response.fromStream));
+    final streamed = await send('PATCH', uri,
+        () => _httpClient.send(request).then(http.Response.fromStream));
     return Map<String, dynamic>.from(
       await decode(streamed, uri: uri, method: 'PATCH'),
-    );
-  }
-
-  @override
-  Future<List<Map<String, dynamic>>> getPlannerEvents(String token) async {
-    final uri = _uri('/planner-events/');
-    final response = await _get(uri, token: token);
-    final data =
-        await decode(response, uri: uri, method: 'GET') as List<dynamic>;
-    return data.map((item) => Map<String, dynamic>.from(item as Map)).toList();
-  }
-
-  @override
-  Future<Map<String, dynamic>> createPlannerEvent(
-    String token,
-    Map<String, dynamic> payload,
-  ) async {
-    final uri = _uri('/planner-events/');
-    final response = await _post(uri, token: token, payload: payload);
-    return Map<String, dynamic>.from(
-      await decode(response, uri: uri, method: 'POST'),
     );
   }
 
@@ -827,8 +680,8 @@ class HttpNotechondriaClient
           filename: file.name,
         ),
       );
-    final streamed = await send(
-        'POST', uri, () => _httpClient.send(request).then(http.Response.fromStream));
+    final streamed = await send('POST', uri,
+        () => _httpClient.send(request).then(http.Response.fromStream));
     return Map<String, dynamic>.from(
       await decode(streamed, uri: uri, method: 'POST'),
     );
@@ -847,19 +700,6 @@ class HttpNotechondriaClient
     );
     return Map<String, dynamic>.from(
       await decode(response, uri: uri, method: 'DELETE'),
-    );
-  }
-
-  @override
-  Future<Map<String, dynamic>> updatePlannerEvent(
-    String token,
-    int eventId,
-    Map<String, dynamic> payload,
-  ) async {
-    final uri = _uri('/planner-events/$eventId/');
-    final response = await _patch(uri, token: token, payload: payload);
-    return Map<String, dynamic>.from(
-      await decode(response, uri: uri, method: 'PATCH'),
     );
   }
 }

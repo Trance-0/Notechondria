@@ -8,6 +8,7 @@ import 'package:notechondria_shared/src/local_folder/folder_layout.dart';
 import 'package:notechondria_shared/src/local_folder/folder_lock.dart';
 import 'package:notechondria_shared/src/local_folder/note_codec.dart';
 
+import 'backend_harness.dart';
 import 'folder_fixtures.dart';
 
 final String _lock = folderLockName(kTestFolderId);
@@ -34,6 +35,80 @@ class _Tab {
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  test(
+      'delayed change messages invalidate the right folder and coalesce reloads',
+      () async {
+    final a = MemoryFolderPlatform();
+    final (reader, fs) = await folderApp(platform: a);
+    final note = await createNote(reader, title: 'First');
+    final (writer, _) = await folderApp(fs: fs, platform: a.anotherTab());
+    var reloads = 0;
+    reader.onExternalChange = () async {
+      reloads++;
+    };
+    a.hub.delay = const Duration(milliseconds: 100);
+    for (final title in ['Second', 'Latest']) {
+      final response = await callApi(writer, 'PATCH', '/notes/${note['id']}/',
+          json: {'title': title});
+      expect(response.statusCode, 200);
+    }
+    final change = a.hub.posted.last;
+    expect(change['op'], 'write');
+    expect(change['op_id'], isNotEmpty);
+    expect(change['folder_id'], kTestFolderId);
+    expect(change['paths'], contains(noteBodyPath(uuidHex('${note['uuid']}'))));
+    expect(change.toString(), isNot(contains('Latest')));
+    await Future<void>.delayed(const Duration(milliseconds: 1300));
+    expect(reloads, 1);
+    expect(listOf(await callApi(reader, 'GET', '/notes/')).single['title'],
+        'Latest');
+  });
+
+  test('a queued tab change cannot suppress a focus rescan', () async {
+    final platform = MemoryFolderPlatform();
+    final (reader, fs) = await folderApp(platform: platform);
+    final note = await createNote(reader, title: 'Before');
+    final (writer, _) =
+        await folderApp(fs: fs, platform: platform.anotherTab());
+    platform.hub.dropAll = true;
+    await callApi(writer, 'PATCH', '/notes/${note['id']}/',
+        json: {'title': 'Missed'});
+    platform.hub.dropAll = false;
+    var reloads = 0;
+    reader.onExternalChange = () async {
+      reloads++;
+    };
+    reader.onFocus();
+    await createNote(writer, title: 'Announced');
+    await Future<void>.delayed(const Duration(milliseconds: 1300));
+    expect(reloads, 1);
+    final titles = reader.index!.files.values.map((f) => f.title);
+    expect(titles, containsAll(['Missed', 'Announced']));
+  });
+
+  test('focus repairs a dropped message and coalesces visibility events',
+      () async {
+    final a = MemoryFolderPlatform();
+    final (reader, fs) = await folderApp(platform: a);
+    final note = await createNote(reader, title: 'First');
+    final (writer, _) = await folderApp(fs: fs, platform: a.anotherTab());
+    a.hub.dropAll = true;
+    await callApi(writer, 'PATCH', '/notes/${note['id']}/',
+        json: {'title': 'After lost event'});
+    var reloads = 0;
+    reader.onExternalChange = () async {
+      reloads++;
+    };
+    reader.onFocus();
+    reader.onFocus();
+    await Future<void>.delayed(const Duration(milliseconds: 1300));
+    expect(reloads, 1);
+    expect(listOf(await callApi(reader, 'GET', '/notes/')).single['title'],
+        'After lost event');
+  });
+
   group('two writers over one MemoryFolderFs (6.2 R2)', () {
     test('concurrent creates get distinct ids and the higher counter wins',
         () async {
@@ -54,8 +129,7 @@ void main() {
       expect(sidecars.toSet(), hasLength(10));
     });
 
-    test('writers in two tabs continue one counter',
-        () async {
+    test('writers in two tabs continue one counter', () async {
       final folder = await newNotechondriaFolder();
       final locks = MemoryFolderLocks();
       final a = _Tab(folder, locks, 'editor');
@@ -74,8 +148,8 @@ void main() {
       final writer = FolderJournal(folder, app: 'editor');
       const uuid = '1b4e28ba-2fa1-41d2-883f-0016d3cca427';
       folder.crashAfterWrites(1);
-      await expectLater(
-          createNoteOp(folder, writer, uuid: uuid), throwsA(isA<MemoryFolderCrash>()));
+      await expectLater(createNoteOp(folder, writer, uuid: uuid),
+          throwsA(isA<MemoryFolderCrash>()));
       final a = _Tab(folder, locks, 'editor');
       final b = _Tab(folder, locks, 'planner');
       // Both see the record before either holds the lock.
@@ -184,11 +258,13 @@ void main() {
               () async => throw StateError('boom')),
           throwsA(isA<StateError>()));
       expect(locks.heldCount(_lock), 0);
-      expect(await locks.run(_lock, FolderLockMode.exclusive, () async => 1), 1);
+      expect(
+          await locks.run(_lock, FolderLockMode.exclusive, () async => 1), 1);
     });
 
     test('a wait at the cap is not cut by the deadline (R5)', () async {
-      final locks = MemoryFolderLocks(maxWait: const Duration(milliseconds: 30));
+      final locks =
+          MemoryFolderLocks(maxWait: const Duration(milliseconds: 30));
       final release = Completer<void>();
       final holder =
           locks.run(_lock, FolderLockMode.exclusive, () => release.future);

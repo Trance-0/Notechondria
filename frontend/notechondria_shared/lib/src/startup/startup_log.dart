@@ -1,7 +1,10 @@
 import 'dart:async';
 
 import '../components/debug_log.dart';
+import '../utils/log_redaction.dart';
 import 'startup_budget.dart';
+
+export '../utils/log_redaction.dart' show redactLogText;
 
 /// Outcome line a startup step reports on success (see
 /// `AppShellLogMixin.startupStep`): the level and the full AGENTS.md §1.8
@@ -29,7 +32,7 @@ String describeRequestFailure(Object error) {
         ? 'timeout (server did not respond)'
         : 'timeout after ${seconds}s (server did not respond)';
   }
-  final text = _redact(error.toString());
+  final text = redactLogText(error.toString());
   final lower = text.toLowerCase();
 
   // The HTTP layer already described the cause; reuse it verbatim.
@@ -100,11 +103,3 @@ final RegExp _embeddedCause =
     RegExp(r'before a response arrived \((.+)\)\.?\s*$');
 final RegExp _htmlStatus =
     RegExp(r'(?:received|got) HTML[^(]*\(HTTP (\d{3})', caseSensitive: false);
-final RegExp _queryString = RegExp(r'(https?://[^\s?#)]+)\?[^\s#)]*');
-// Authorization header schemes as the HTTP layer writes them (capitalized),
-// so ordinary prose such as "session token expired" is left alone.
-final RegExp _credential = RegExp(r'\b(Token|Bearer)\s+[A-Za-z0-9._~+/=\-]+');
-
-String _redact(String text) => text
-    .replaceAllMapped(_queryString, (m) => m.group(1)!)
-    .replaceAllMapped(_credential, (m) => '${m.group(1)} <redacted>');

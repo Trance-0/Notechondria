@@ -311,6 +311,10 @@ class LocalAttachmentStore {
         // find exact matches by that substring.
         final oldDataUri = 'data:$contentType;base64,$base64Str';
         content = content.replaceAll(oldDataUri, stored.localUrl);
+        final oldUrl = entry['local_url'];
+        if (oldUrl is String && oldUrl.startsWith('local://')) {
+          content = content.replaceAll(oldUrl, stored.localUrl);
+        }
         final rewrittenEntry = Map<String, dynamic>.from(entry);
         rewrittenEntry.remove('bytes_base64');
         rewrittenEntry['local_url'] = stored.localUrl;

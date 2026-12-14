@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 import '../l10n/app_localizations.dart';
+import '../local_folder/secret_denylist.dart';
+import '../utils/log_redaction.dart';
+import 'copyable_feedback.dart';
 
 /// Localized display name for a log level (used in the filter chips +
 /// empty states). The log ROWS keep `level.label` (English) so the
@@ -75,10 +77,11 @@ class DebugLogEntry {
   DebugLogEntry({
     required this.timestamp,
     required this.level,
-    required this.source,
-    required this.message,
+    required String source,
+    required String message,
     this.durationMs,
-  });
+  })  : source = redactLogText(source),
+        message = redactLogText(message);
 
   final DateTime timestamp;
   final DebugLogLevel level;
@@ -199,7 +202,7 @@ class DebugLogController extends ChangeNotifier {
     final provider = _cacheProvider;
     if (provider == null) return const {};
     try {
-      return provider();
+      return stripSecrets(provider()) as Map<String, Object?>;
     } catch (_) {
       return const {};
     }
@@ -312,7 +315,7 @@ class _DebugLogCardState extends State<DebugLogCard> {
   }
 
   void _runCommand(String raw) {
-    final cmd = raw.trim();
+    final cmd = redactLogText(raw.trim());
     if (cmd.isEmpty) return;
     setState(() {
       _terminalOutput.add('\$ ${_prompt()} $cmd');
@@ -387,7 +390,8 @@ class _DebugLogCardState extends State<DebugLogCard> {
         lines.add('(empty)');
       } else {
         node.forEach((key, value) {
-          lines.add('${key.toString().padRight(24)} ${_summarize(value)}');
+          lines.add(
+              '${redactLogText(key.toString()).padRight(24)} ${_summarize(value)}');
         });
       }
     } else if (node is List) {
@@ -415,18 +419,19 @@ class _DebugLogCardState extends State<DebugLogCard> {
     });
     try {
       final result = await widget.onPing!();
+      final detail = redactLogText(result.detail);
       if (!mounted) return;
       setState(() {
         if (result.ok) {
-          _terminalOutput.add('pong: ${result.latencyMs}ms — ${result.detail}');
+          _terminalOutput.add('pong: ${result.latencyMs}ms — $detail');
         } else {
-          _terminalOutput
-              .add('ping failed: ${result.latencyMs}ms — ${result.detail}');
+          _terminalOutput.add('ping failed: ${result.latencyMs}ms — $detail');
         }
       });
     } catch (error) {
       if (!mounted) return;
-      final cause = error.toString().replaceFirst('Exception: ', '');
+      final cause =
+          redactLogText(error.toString().replaceFirst('Exception: ', ''));
       setState(() {
         _terminalOutput.add('ping failed: $cause');
       });
@@ -472,7 +477,7 @@ class _DebugLogCardState extends State<DebugLogCard> {
     if (value is Map) return '{${value.length} keys}';
     if (value is List) return '[${value.length} items]';
     if (value is String) {
-      final flat = value.replaceAll('\n', ' ');
+      final flat = redactLogText(value).replaceAll('\n', ' ');
       return flat.length > 60 ? '"${flat.substring(0, 57)}..."' : '"$flat"';
     }
     return value.toString();
@@ -487,11 +492,7 @@ class _DebugLogCardState extends State<DebugLogCard> {
         .where(_passesFilter)
         .map((e) => e.toPersistedString())
         .join('\n');
-    await Clipboard.setData(ClipboardData(text: visible));
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Logs copied to clipboard.')),
-    );
+    await copyMessageToClipboard(context, visible);
   }
 
   @override

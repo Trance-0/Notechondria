@@ -21,9 +21,12 @@ extension _AppShellLocalStarterX on _AppShellState {
   /// uncategorized bucket. Idempotent and additive.
   Future<void> _ensureStarterWorkspace() async {
     final hasAnyDraft = _localDrafts.isNotEmpty;
-    final hasAnyCloudNote =
-        _courses.any((c) => (c['recent_notes'] as List?)?.isNotEmpty == true);
-    if (hasAnyDraft || hasAnyCloudNote) return;
+    final hasAnyCloudNote = _courses.any(
+      (c) => (c['recent_notes'] as List?)?.isNotEmpty == true,
+    );
+    if (hasAnyDraft ||
+        hasAnyCloudNote ||
+        _localStats['starter_workspace_seeded_at'] != null) return;
     await _seedStarterWelcomeDraft();
   }
 
@@ -43,15 +46,19 @@ extension _AppShellLocalStarterX on _AppShellState {
       description: 'Starter note for the offline-first editor.',
       content: '''# Welcome to the editor workspace
 
-This app is the offline-first markdown editor.
+Save a thought, reference or article. This editor works offline too.
 
-## Tips
+## Find an idea again
 
-- New notes start without a category and land in the uncategorized
-  bucket at the top of the sidebar.
-- Pick a category from the metadata picker, or rename the
-  uncategorized bucket from Settings → Display.
-- Sync runs automatically once you sign in.
+- Topics group related notes automatically.
+- Bookmark a note to keep it close. History brings back recent reads.
+- Use the search field to find a phrase in a title or note.
+
+## Write and organize
+
+- Start from a category to file a note there, or leave it in your inbox.
+- Change categories, descriptions and other details in the editor menu.
+- Use the save button or press Ctrl+S. Edits also save automatically.
 
 Use this draft as a starting point and edit / delete it freely.''',
       editorMode: 'G',

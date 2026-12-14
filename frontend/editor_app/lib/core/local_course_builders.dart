@@ -57,9 +57,11 @@ extension _AppShellLocalCourseBuildersX on _AppShellState {
     int fromCourseId,
     int toCourseId,
   ) {
-    final metadata =
-        _decodeNoteMetadata(draft['metadata_json']?.toString() ?? '{}');
-    if ((metadata['course_id'] as num?)?.toInt() == fromCourseId) {
+    final metadata = _decodeNoteMetadata(
+      draft['metadata_json']?.toString() ?? '{}',
+    );
+    if (inFolderMode) metadata['draft_folder_id'] = _folder?.record?.folderId;
+    if (_draftCourseId(draft) == fromCourseId) {
       metadata['course_id'] = toCourseId;
     }
     return {
@@ -77,7 +79,7 @@ extension _AppShellLocalCourseBuildersX on _AppShellState {
       throw Exception(
         'Local course not synced: '
         'Editor.Sync.Courses/push \u2014 '
-        'no cloud session; sign in first.',
+        '$_sessionHint',
       );
     }
     final created = await widget.client.createCourse(token, {
@@ -108,7 +110,7 @@ extension _AppShellLocalCourseBuildersX on _AppShellState {
     ];
     if (selectedCourseId != null && selectedCourseId == localId) {
       _selectedCourse = decorateRemoteCourse(created);
-      _courseNotes = const [];
+      _selectedCategoryId = remoteId;
     }
     _localStats = {
       ..._localStats,
@@ -124,7 +126,7 @@ extension _AppShellLocalCourseBuildersX on _AppShellState {
       level: DebugLogLevel.info,
       source: 'Editor.Sync.Courses/push',
       message: "Local category synced: Editor.Sync.Courses/push \u2014 "
-          "'${course['title']}' created on server; local ID remapped; "
+          "'${course['title']}' saved to $_destination; local ID remapped; "
           "local copy moved to client-side recycle bin (restore from Settings).",
     );
     return created;
@@ -139,13 +141,14 @@ extension _AppShellLocalCourseBuildersX on _AppShellState {
     String? createdAt,
     int? id,
     String metadataJson = '{}',
+    String customMeta = '',
     Map<String, dynamic>? author,
   }) {
     final nowIso = DateTime.now().toUtc().toIso8601String();
     final effectiveTitle = title.trim().isEmpty
         ? _extractTitleFromMarkdown(content)
         : title.trim();
-    final body = _bodyWithoutTitle(content);
+    final body = _bodyWithoutTitle(content, title: effectiveTitle);
     return {
       'id': id ?? -DateTime.now().microsecondsSinceEpoch,
       'client_draft_id': clientDraftId ?? _LocalAppStore.newDraftId(),
@@ -162,7 +165,8 @@ extension _AppShellLocalCourseBuildersX on _AppShellState {
           .toList(),
       'editor_mode': editorMode,
       'is_public': false,
-      'course_id': null,
+      'course_id': _decodeNoteMetadata(metadataJson)['course_id'],
+      'custom_meta': customMeta,
       'date_created': createdAt ?? nowIso,
       'last_edit': nowIso,
       'is_local_draft': true,

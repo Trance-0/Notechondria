@@ -2,11 +2,8 @@ part of notechondria_frontend;
 
 /// Mutable block row state used by the fallback block editor.
 class _BlockDraft {
-  _BlockDraft({
-    required this.blockType,
-    String text = '',
-    String args = '',
-  })  : textController = TextEditingController(text: text),
+  _BlockDraft({required this.blockType, String text = '', String args = ''})
+      : textController = TextEditingController(text: text),
         argsController = TextEditingController(text: args);
 
   String blockType;
@@ -23,6 +20,8 @@ class _BlockDraft {
 class _NoteEditorDialog extends StatefulWidget {
   const _NoteEditorDialog({
     required this.note,
+    required this.library,
+    required this.inFolderMode,
     required this.courses,
     required this.editorMode,
     required this.onSave,
@@ -34,6 +33,8 @@ class _NoteEditorDialog extends StatefulWidget {
     this.onDeleteCover,
   });
 
+  final KnowledgeLibrary library;
+  final bool inFolderMode;
   final Map<String, dynamic> note;
   final List<Map<String, dynamic>> courses;
   final String editorMode;
@@ -63,7 +64,10 @@ class _NoteEditorDialogState extends State<_NoteEditorDialog> {
   DateTime? _lastVersionSnapshotAt;
   String? _saveError;
   bool _dirty = false;
-  bool _saving = false;
+  Future<void>? _pending;
+  int _revision = 0;
+  bool _closing = false;
+  bool _preview = false;
   int? _activeBlockIndex;
   late Map<String, dynamic> _note;
   late Map<String, dynamic> _metadata;
@@ -74,23 +78,35 @@ class _NoteEditorDialogState extends State<_NoteEditorDialog> {
   void initState() {
     super.initState();
     _note = Map<String, dynamic>.from(widget.note);
-    _metadata = _decodeNoteMetadata(_note['metadata_json']?.toString() ?? '');
+    _metadata = _metadataFor(_note);
     _titleController = TextEditingController(
       text: _note['title']?.toString() ?? 'Untitled note',
     );
     _bodyController = TextEditingController(
-      text: _bodyWithoutTitle(_note['content']?.toString() ?? ''),
+      text: _bodyWithoutTitle(
+        _note['content']?.toString() ?? _noteToMarkdown(_note),
+      ),
     );
     _blockDrafts = _buildInitialBlockDrafts(_note);
     final noteEditorMode = _note['editor_mode']?.toString() ?? '';
-    _editorMode =
-        noteEditorMode.isNotEmpty ? noteEditorMode : widget.editorMode;
-    _titleController.addListener(_handleChanged);
-    _bodyController.addListener(_handleChanged);
-    for (final block in _blockDrafts) {
-      block.textController.addListener(_handleChanged);
-      block.argsController.addListener(_handleChanged);
-    }
+    _editorMode = _normalizeEditorMode(
+      noteEditorMode.isNotEmpty ? noteEditorMode : widget.editorMode,
+    );
+  }
+
+  Map<String, dynamic> _metadataFor(Map<String, dynamic> note) {
+    final course = note['course'];
+    return {
+      ..._decodeNoteMetadata(note['metadata_json']?.toString() ?? ''),
+      for (final field in [
+        'description',
+        'custom_meta',
+        'is_public',
+        'course_id',
+      ])
+        if (note.containsKey(field)) field: note[field],
+      if (course is Map) 'course_id': course['id'],
+    };
   }
 
   @override
@@ -106,92 +122,120 @@ class _NoteEditorDialogState extends State<_NoteEditorDialog> {
   }
 
   void _handleChanged() {
+    _revision++;
     _dirty = true;
     _autosaveTimer?.cancel();
-    _autosaveTimer = Timer(const Duration(seconds: 10), () {
+    _autosaveTimer = Timer(const Duration(seconds: 2), () {
       _save(reason: 'autosave');
     });
     setState(() {});
   }
 
-  Future<void> _save({String reason = 'manual'}) async {
-    if (_saving) {
-      return;
-    }
+  Future<void> _save({required String reason}) async {
+    // Wait for an autosave already in flight. If text changed meanwhile,
+    // flush the newer revision before allowing Back to leave this page.
+    if (_pending != null) await _pending;
+    if (!_dirty || !mounted || _pending != null) return;
+    _autosaveTimer?.cancel();
+    final pending = _write(reason, _revision);
     setState(() {
-      _saving = true;
-      _saveError = null;
+      _pending = pending;
     });
+    await pending;
+    if (mounted) setState(() => _pending = null);
+  }
+
+  Future<void> _write(String reason, int revision) async {
+    _saveError = null;
     try {
-      final autosaveLabel = _autosaveSnapshotReason();
-      final updated = await widget.onSave(
-        _note['id'] as int,
-        {
-          'title': _titleController.text.trim().isEmpty
-              ? 'Untitled note'
-              : _titleController.text.trim(),
-          'description': _metadata['description'] ?? '',
-          'course_id': _metadata['course_id'],
-          'is_public': _metadata['is_public'] == true,
-          'content': _editorMode == 'B'
-              ? _composeBlockMarkdown()
-              : _composeMarkdown(_titleController.text, _bodyController.text),
-          if (_editorMode == 'B') 'blocks': _serializeBlocks(),
-          'metadata_json': jsonEncode(
-            // `custom_meta` lives on its own column on the backend.
-            // Stripping it from the system metadata blob avoids
-            // double-storing the same key/value pairs.
-            Map<String, dynamic>.from(_metadata)..remove('custom_meta'),
-          ),
-          'custom_meta': _metadata['custom_meta']?.toString() ?? '',
-          'editor_mode': _editorMode,
-        },
-      );
+      final updated = await widget.onSave(_note['id'] as int, {
+        'title': _titleController.text.trim().isEmpty
+            ? 'Untitled note'
+            : _titleController.text.trim(),
+        'description': _metadata['description'] ?? '',
+        'course_id': _metadata['course_id'],
+        'is_public': _metadata['is_public'] == true,
+        'content': _editorMode == 'B'
+            ? _composeBlockMarkdown()
+            : _composeMarkdown(_titleController.text, _bodyController.text),
+        if (_editorMode == 'B') 'blocks': _serializeBlocks(),
+        'metadata_json': jsonEncode(
+          // `custom_meta` lives on its own column on the backend.
+          // Stripping it from the system metadata blob avoids
+          // double-storing the same key/value pairs.
+          Map<String, dynamic>.from(_metadata)..remove('custom_meta'),
+        ),
+        'custom_meta': _metadata['custom_meta']?.toString() ?? '',
+        'editor_mode': _editorMode,
+      });
+      if (KnowledgeLibrary.keyOf(_note) == KnowledgeLibrary.keyOf(updated)) {
+        unawaited(widget.library.replaceNote(_note, updated));
+      }
       _note = updated;
-      _editorMode = updated['editor_mode']?.toString() ?? _editorMode;
-      _dirty = false;
+      _dirty = revision != _revision;
       _lastSavedAt = DateTime.now();
-      widget.onLogEvent("Note saved from editor: Planner.UI/editor.save \u2014 "
-          "'${_note['title']?.toString() ?? 'Untitled note'}' persisted via $reason.");
-      if (reason == 'autosave' && autosaveLabel != null) {
-        await widget.onSnapshot(_note['id'] as int, reason: autosaveLabel);
-        _lastVersionSnapshotAt = DateTime.now();
+      widget.onLogEvent(
+        "Note saved from editor: Planner.UI/editor.save \u2014 "
+        "'${_note['title']?.toString() ?? 'Untitled note'}' persisted via $reason.",
+      );
+      final snapshot = reason == 'close' ? 'quit' : _autosaveSnapshotReason();
+      if (snapshot != null && (_note['id'] as int) > 0) {
+        try {
+          await widget.onSnapshot(_note['id'] as int, reason: snapshot);
+          _lastVersionSnapshotAt = DateTime.now();
+        } catch (error) {
+          widget.onLogEvent(
+            'Version snapshot failed: Planner.UI/editor.snapshot — ${describeRequestFailure(error)}.',
+          );
+        }
       }
     } catch (error) {
-      _saveError = error.toString().replaceFirst('Exception: ', '');
-    }
-    if (mounted) {
-      setState(() {
-        _saving = false;
-      });
+      _saveError = describeRequestFailure(error);
+      _dirty = true;
     }
   }
 
+  Future<void> _close() async {
+    if (_closing) return;
+    setState(() => _closing = true);
+    FocusScope.of(context).unfocus();
+    await _save(reason: 'close');
+    if (!mounted) return;
+    if (_dirty || _pending != null) {
+      setState(() => _closing = false);
+      return;
+    }
+    Navigator.pop(context);
+  }
+
   Future<void> _openDetails() async {
+    await _save(reason: 'details');
+    if (!mounted || _dirty) return;
     widget.onLogEvent(
-        'Note metadata dialog opened: Planner.UI/editor.metadata \u2014 '
-        'user requested metadata edit from the editor toolbar.');
+      'Note metadata dialog opened: Planner.UI/editor.metadata \u2014 '
+      'user requested metadata edit from the editor toolbar.',
+    );
     final result = await showDialog<Map<String, dynamic>>(
       context: context,
       builder: (context) => _NoteMetadataDialog(
         note: _note,
         courses: widget.courses,
         metadata: _metadata,
-        allowPublicToggle: (_note['id'] as int? ?? -1) > 0,
+        allowPublicToggle:
+            !widget.inFolderMode && (_note['id'] as int? ?? -1) > 0,
         onGetHistory: widget.onGetHistory,
         onRestoreVersion: widget.onRestoreVersion,
         onUploadCover: widget.onUploadCover,
         onDeleteCover: widget.onDeleteCover,
       ),
     );
-    if (result == null) {
+    if (!mounted || result == null) {
       return;
     }
     final restoredRaw = result['restored_note'];
     if (restoredRaw is Map) {
       final restored = Map<String, dynamic>.from(restoredRaw);
-      final restoredMetadata =
-          _decodeNoteMetadata(restored['metadata_json']?.toString() ?? '');
+      final restoredMetadata = _metadataFor(restored);
       _autosaveTimer?.cancel();
       setState(() {
         _note = restored;
@@ -199,8 +243,9 @@ class _NoteEditorDialogState extends State<_NoteEditorDialog> {
         _editorMode = restored['editor_mode']?.toString() ?? _editorMode;
         _titleController.text =
             restored['title']?.toString() ?? 'Untitled note';
-        _bodyController.text =
-            _bodyWithoutTitle(restored['content']?.toString() ?? '');
+        _bodyController.text = _bodyWithoutTitle(
+          restored['content']?.toString() ?? '',
+        );
         _replaceBlockDrafts(restored);
         _dirty = false;
         _saveError = null;
@@ -208,10 +253,13 @@ class _NoteEditorDialogState extends State<_NoteEditorDialog> {
       });
       return;
     }
-    final metadata =
-        Map<String, dynamic>.from(result['metadata'] as Map? ?? result);
+    final metadata = Map<String, dynamic>.from(
+      result['metadata'] as Map? ?? result,
+    );
     setState(() {
-      _metadata = metadata;
+      _metadata = {..._metadata, ...metadata};
+      _dirty = true;
+      _revision++;
     });
     await _save(reason: 'metadata');
   }
@@ -245,10 +293,6 @@ class _NoteEditorDialogState extends State<_NoteEditorDialog> {
       block.dispose();
     }
     _blockDrafts = _buildInitialBlockDrafts(note);
-    for (final block in _blockDrafts) {
-      block.textController.addListener(_handleChanged);
-      block.argsController.addListener(_handleChanged);
-    }
     _activeBlockIndex = null;
   }
 
@@ -256,15 +300,12 @@ class _NoteEditorDialogState extends State<_NoteEditorDialog> {
     final now = DateTime.now();
     final last = _lastVersionSnapshotAt;
     if (last == null || now.difference(last) >= const Duration(hours: 1)) {
-      _lastVersionSnapshotAt = now;
       return 'autosave_1h';
     }
     if (now.difference(last) >= const Duration(minutes: 10)) {
-      _lastVersionSnapshotAt = now;
       return 'autosave_10m';
     }
     if (now.difference(last) >= const Duration(minutes: 1)) {
-      _lastVersionSnapshotAt = now;
       return 'autosave_1m';
     }
     return null;
@@ -309,23 +350,25 @@ class _NoteEditorDialogState extends State<_NoteEditorDialog> {
       _bodyController.text = _bodyWithoutTitle(_composeBlockMarkdown());
     } else if (_editorMode != 'B' && mode == 'B') {
       _replaceBlockDrafts({
-        'content':
-            _composeMarkdown(_titleController.text, _bodyController.text),
+        'content': _composeMarkdown(
+          _titleController.text,
+          _bodyController.text,
+        ),
         'blocks': const [],
       });
     }
     setState(() {
       _editorMode = mode;
     });
-    widget.onLogEvent('Editor mode switched: Planner.UI/editor.mode \u2014 '
-        'active mode set to $mode.');
+    widget.onLogEvent(
+      'Editor mode switched: Planner.UI/editor.mode \u2014 '
+      'active mode set to $mode.',
+    );
     _handleChanged();
   }
 
   void _addBlock({String type = 'N'}) {
     final draft = _BlockDraft(blockType: type);
-    draft.textController.addListener(_handleChanged);
-    draft.argsController.addListener(_handleChanged);
     setState(() {
       _blockDrafts.add(draft);
       _activeBlockIndex = _blockDrafts.length - 1;
@@ -355,18 +398,12 @@ class _NoteEditorDialogState extends State<_NoteEditorDialog> {
         ),
         Offset.zero & overlay.size,
       ),
-      items: const [
-        PopupMenuItem(value: 'N', child: Text('Paragraph')),
-        PopupMenuItem(value: 'S', child: Text('Heading')),
-        PopupMenuItem(value: 'L', child: Text('List')),
-        PopupMenuItem(value: 'C', child: Text('Code')),
-        PopupMenuItem(value: 'Q', child: Text('Quote')),
-        PopupMenuItem(value: 'U', child: Text('Link')),
-        PopupMenuItem(value: 'I', child: Text('Image')),
-        PopupMenuItem(value: 'delete', child: Text('Delete block')),
+      items: [
+        for (final type in ['N', 'S', 'L', 'C', 'Q', 'U', 'I', 'delete'])
+          PopupMenuItem(value: type, child: Text(_blockTypeLabel(type))),
       ],
     );
-    if (selected == null) {
+    if (!mounted || selected == null) {
       return;
     }
     if (selected == 'delete') {
@@ -396,36 +433,59 @@ class _NoteEditorDialogState extends State<_NoteEditorDialog> {
       text: text.replaceRange(start, end, replacement),
       selection: TextSelection.collapsed(offset: start + replacement.length),
     );
+    _handleChanged();
+  }
+
+  String _blockTypeLabel(String type) {
+    final l10n = AppLocalizations.of(context);
+    return switch (type) {
+      'S' => l10n.editorBlockHeading,
+      'L' => l10n.editorBlockList,
+      'C' => l10n.editorBlockCode,
+      'Q' => l10n.editorBlockQuote,
+      'U' => l10n.editorBlockLink,
+      'I' => l10n.editorBlockImage,
+      'delete' => l10n.editorBlockDelete,
+      _ => l10n.editorBlockParagraph,
+    };
   }
 
   Widget _buildBlockEditor() {
+    final l10n = AppLocalizations.of(context);
     return Column(
       children: [
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: [
-            OutlinedButton(
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(
+            children: [
+              OutlinedButton(
                 onPressed: () => _wrapActiveSelection('**', '**'),
-                child: const Text('Bold')),
-            OutlinedButton(
+                child: Text(l10n.editorBold),
+              ),
+              OutlinedButton(
                 onPressed: () => _wrapActiveSelection('_', '_'),
-                child: const Text('Italic')),
-            OutlinedButton(
+                child: Text(l10n.editorItalic),
+              ),
+              OutlinedButton(
                 onPressed: () => _wrapActiveSelection('~~', '~~'),
-                child: const Text('Strike')),
-            OutlinedButton(
+                child: Text(l10n.editorStrike),
+              ),
+              OutlinedButton(
                 onPressed: () => _addBlock(),
-                child: const Text('Add paragraph')),
-            OutlinedButton(
+                child: Text(l10n.editorAddParagraph),
+              ),
+              OutlinedButton(
                 onPressed: () => _addBlock(type: 'L'),
-                child: const Text('Add list')),
-            OutlinedButton(
+                child: Text(l10n.editorAddList),
+              ),
+              OutlinedButton(
                 onPressed: () => _addBlock(type: 'C'),
-                child: const Text('Add code')),
-          ],
+                child: Text(l10n.editorAddCode),
+              ),
+            ],
+          ),
         ),
-        const SizedBox(height: 12),
+        const SizedBox(height: 6),
         Expanded(
           child: ListView.builder(
             itemCount: _blockDrafts.length,
@@ -444,10 +504,9 @@ class _NoteEditorDialogState extends State<_NoteEditorDialog> {
                 child: Card(
                   margin: const EdgeInsets.only(bottom: 12),
                   color: _activeBlockIndex == index
-                      ? Theme.of(context)
-                          .colorScheme
-                          .primaryContainer
-                          .withOpacity(
+                      ? Theme.of(
+                          context,
+                        ).colorScheme.primaryContainer.withOpacity(
                             Theme.of(context).brightness == Brightness.dark
                                 ? 0.44
                                 : 0.72,
@@ -460,8 +519,10 @@ class _NoteEditorDialogState extends State<_NoteEditorDialog> {
                       children: [
                         Row(
                           children: [
-                            Text(_blockTypeLabel(block.blockType),
-                                style: Theme.of(context).textTheme.titleSmall),
+                            Text(
+                              _blockTypeLabel(block.blockType),
+                              style: Theme.of(context).textTheme.titleSmall,
+                            ),
                             const Spacer(),
                             IconButton(
                               onPressed: () => _showBlockMenu(index, null),
@@ -474,13 +535,14 @@ class _NoteEditorDialogState extends State<_NoteEditorDialog> {
                             padding: const EdgeInsets.only(bottom: 8),
                             child: TextField(
                               controller: block.argsController,
+                              onChanged: (_) => _handleChanged(),
                               onTap: () =>
                                   setState(() => _activeBlockIndex = index),
                               decoration: InputDecoration(
                                 labelText: block.blockType == 'S'
-                                    ? 'Heading token (## or ###)'
+                                    ? l10n.editorHeadingTokenHint
                                     : block.blockType == 'C'
-                                        ? 'Language'
+                                        ? context.words('Language', '语言')
                                         : 'URL',
                                 border: const OutlineInputBorder(),
                               ),
@@ -488,12 +550,13 @@ class _NoteEditorDialogState extends State<_NoteEditorDialog> {
                           ),
                         TextField(
                           controller: block.textController,
+                          onChanged: (_) => _handleChanged(),
                           onTap: () =>
                               setState(() => _activeBlockIndex = index),
                           maxLines: null,
-                          decoration: const InputDecoration(
-                            border: OutlineInputBorder(),
-                            hintText: 'Write block content...',
+                          decoration: InputDecoration(
+                            border: const OutlineInputBorder(),
+                            hintText: l10n.editorBlockContentHint,
                           ),
                         ),
                       ],
@@ -541,145 +604,154 @@ class _NoteEditorDialogState extends State<_NoteEditorDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final showPreview = _editorMode == 'G';
-    final showBlockEditor = _editorMode == 'B';
-    return Dialog.fullscreen(
-      child: SafeArea(
-        child: Column(
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 12, 20, 12),
-              child: Row(
-                children: [
-                  Expanded(
-                    flex: 7,
-                    child: TextField(
-                      controller: _titleController,
-                      style: Theme.of(context)
-                          .textTheme
-                          .headlineSmall
-                          ?.copyWith(fontWeight: FontWeight.w700),
-                      decoration: const InputDecoration(
-                          border: InputBorder.none, hintText: 'Title'),
-                    ),
-                  ),
-                  Expanded(
-                    flex: 2,
-                    child: Align(
-                      alignment: Alignment.centerLeft,
-                      child: _SaveStatus(
-                        lastSavedAt: _lastSavedAt,
-                        errorMessage: _saveError,
-                        saving: _saving,
-                      ),
-                    ),
-                  ),
-                  SizedBox(
-                    width: 190,
-                    child: DropdownButtonFormField<String>(
-                      value: _editorMode,
-                      items: const [
-                        DropdownMenuItem(value: 'P', child: Text('Plain')),
-                        DropdownMenuItem(value: 'G', child: Text('Preview')),
-                        DropdownMenuItem(value: 'B', child: Text('Blocks')),
-                      ],
-                      onChanged: (value) {
-                        if (value != null) {
-                          _setEditorMode(value);
-                        }
-                      },
-                      decoration: const InputDecoration(
-                        labelText: 'Editor mode',
-                        border: OutlineInputBorder(),
-                        isDense: true,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  IconButton(
-                      onPressed: _openDetails,
-                      icon: const Icon(Icons.more_horiz)),
-                  IconButton(
-                    onPressed: () async {
-                      _autosaveTimer?.cancel();
-                      if (_dirty) {
-                        await _save(reason: 'close');
-                        await widget.onSnapshot(_note['id'] as int,
-                            reason: 'quit');
-                      }
-                      widget.onLogEvent(
-                          'Note editor closed: Planner.UI/editor.close \u2014 '
-                          'dialog dismissed and focus returned to the planner view.');
-                      if (mounted) {
-                        Navigator.of(context).pop();
-                      }
-                    },
-                    icon: const Icon(Icons.close),
-                  ),
-                ],
-              ),
-            ),
-            Expanded(
-              child: Padding(
-                padding: const EdgeInsets.all(20),
-                child: showBlockEditor
-                    ? _buildBlockEditor()
-                    : Row(
-                        children: [
-                          if (showPreview) ...[
-                            Expanded(
-                              child: Card(
-                                clipBehavior: Clip.antiAlias,
-                                child: _buildMarkdownPreview(),
-                              ),
+    final l10n = AppLocalizations.of(context);
+    final narrow = MediaQuery.sizeOf(context).width < 760;
+    final preview = _editorMode == 'G';
+    final savedAt = _lastSavedAt;
+    final status = _pending != null
+        ? l10n.commonSaving
+        : _dirty
+            ? l10n.editorNotSaved
+            : savedAt == null
+                ? ''
+                : l10n.editorSavedAt(
+                    TimeOfDay.fromDateTime(savedAt).format(context));
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) unawaited(_close());
+      },
+      child: Dialog.fullscreen(
+        child: SafeArea(
+          child: AbsorbPointer(
+            absorbing: _closing,
+            child: Column(
+              children: [
+                Row(
+                  children: [
+                    BackButton(onPressed: _close),
+                    Expanded(
+                      child: TextField(
+                        key: const Key('note-editor-title'),
+                        controller: _titleController,
+                        onChanged: (_) => _handleChanged(),
+                        textInputAction: TextInputAction.next,
+                        style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                              fontWeight: FontWeight.w700,
                             ),
-                            const SizedBox(width: 16),
-                          ],
-                          Expanded(
-                            child: TextField(
-                              controller: _bodyController,
-                              maxLines: null,
-                              expands: true,
-                              textAlignVertical: TextAlignVertical.top,
-                              decoration: const InputDecoration(
-                                hintText: 'Write your note...',
-                                border: InputBorder.none,
-                                alignLabelWithHint: true,
-                              ),
+                        decoration: InputDecoration(
+                          border: InputBorder.none,
+                          hintText: l10n.noteTitleHint,
+                        ),
+                      ),
+                    ),
+                    KnowledgeBookmarkButton(
+                      library: widget.library,
+                      note: _note,
+                    ),
+                    PopupMenuButton<String>(
+                      tooltip: l10n.editorModeLabel,
+                      icon: const Icon(Icons.tune),
+                      initialValue: _editorMode,
+                      onSelected: (mode) {
+                        _preview = mode == 'G' && narrow;
+                        _setEditorMode(mode);
+                      },
+                      itemBuilder: (_) => [
+                        PopupMenuItem(
+                          value: 'P',
+                          child: Text(l10n.editorModePlain),
+                        ),
+                        PopupMenuItem(
+                          value: 'G',
+                          child: Text(l10n.editorModePreview),
+                        ),
+                        PopupMenuItem(
+                          value: 'B',
+                          child: Text(l10n.editorModeBlocks),
+                        ),
+                      ],
+                    ),
+                    IconButton(
+                      tooltip: l10n.noteEditMeta,
+                      onPressed: _openDetails,
+                      icon: const Icon(Icons.more_horiz),
+                    ),
+                  ],
+                ),
+                if (status.isNotEmpty ||
+                    _saveError != null ||
+                    preview && narrow)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: _saveError != null
+                              ? FeedbackText(
+                                  feedback: ActionFeedback(
+                                    message: _saveError!,
+                                    isError: true,
+                                  ),
+                                )
+                              : Text(
+                                  status,
+                                  style: Theme.of(context).textTheme.bodySmall,
+                                ),
+                        ),
+                        if (preview && narrow)
+                          TextButton(
+                            onPressed: () =>
+                                setState(() => _preview = !_preview),
+                            child: Text(
+                              _preview
+                                  ? l10n.commonEdit
+                                  : l10n.editorModePreview,
                             ),
                           ),
-                        ],
-                      ),
-              ),
+                      ],
+                    ),
+                  ),
+                const Divider(height: 1),
+                Expanded(
+                  child: Padding(
+                    padding: EdgeInsets.all(narrow ? 12 : 20),
+                    child: _editorMode == 'B'
+                        ? _buildBlockEditor()
+                        : Row(
+                            children: [
+                              if (!preview || !narrow || !_preview)
+                                Expanded(
+                                  child: TextField(
+                                    key: const Key('note-editor-body'),
+                                    controller: _bodyController,
+                                    onChanged: (_) => _handleChanged(),
+                                    maxLines: null,
+                                    expands: true,
+                                    textAlignVertical: TextAlignVertical.top,
+                                    decoration: InputDecoration(
+                                      hintText: l10n.noteWriteHint,
+                                      border: InputBorder.none,
+                                    ),
+                                  ),
+                                ),
+                              if (preview && !narrow) const VerticalDivider(),
+                              if (preview && (!narrow || _preview))
+                                Expanded(child: _buildMarkdownPreview()),
+                            ],
+                          ),
+                  ),
+                ),
+              ],
             ),
-          ],
+          ),
         ),
       ),
     );
   }
 }
 
-/// Returns the human-readable block label for the fallback block editor.
-String _blockTypeLabel(String type) {
-  switch (type) {
-    case 'S':
-      return 'Heading';
-    case 'L':
-      return 'List';
-    case 'C':
-      return 'Code';
-    case 'Q':
-      return 'Quote';
-    case 'U':
-      return 'Link';
-    case 'I':
-      return 'Image';
-    default:
-      return 'Paragraph';
-  }
-}
-
-/// Rebuilds markdown text from the block-editor rows for backend persistence.
+/// Rebuilds markdown text/// Rebuilds markdown text from the block-editor rows for backend persistence.
 String _markdownFromBlockDraftRows(List<Map<String, dynamic>> rows) {
   final buffer = StringBuffer();
   for (final row in rows) {
@@ -724,37 +796,4 @@ String _markdownFromBlockDraftRows(List<Map<String, dynamic>> rows) {
     buffer.writeln();
   }
   return buffer.toString().trim();
-}
-
-/// Compact save indicator shown beside the note title while editing.
-class _SaveStatus extends StatelessWidget {
-  const _SaveStatus({
-    required this.lastSavedAt,
-    required this.errorMessage,
-    required this.saving,
-  });
-
-  final DateTime? lastSavedAt;
-  final String? errorMessage;
-  final bool saving;
-
-  @override
-  Widget build(BuildContext context) {
-    if (saving) {
-      return const Text('Saving...');
-    }
-    if (errorMessage != null && errorMessage!.isNotEmpty) {
-      return Tooltip(
-        message: errorMessage!,
-        child: const Icon(
-          Icons.warning_amber_rounded,
-          color: Color(0xFFF59E0B),
-        ),
-      );
-    }
-    return Text(
-      lastSavedAt == null ? 'Not saved' : 'Saved ${_formatTime(lastSavedAt!)}',
-      style: Theme.of(context).textTheme.bodySmall,
-    );
-  }
 }

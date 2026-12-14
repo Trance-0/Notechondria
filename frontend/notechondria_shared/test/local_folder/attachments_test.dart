@@ -28,6 +28,22 @@ void main() {
       expect(long, endsWith('.png'));
     });
 
+    test('Windows device names and trailing dots are not written', () {
+      for (final name in [
+        'CON',
+        'aux.txt',
+        'PrN.md',
+        'NUL',
+        'LPT9.pdf',
+        'COM¹'
+      ]) {
+        expect(sanitizeFileName(name), '_$name');
+      }
+      expect(sanitizeFileName('diagram.png... '), 'diagram.png');
+      expect(sanitizeFileName('news.crswap. '), 'news.crswap_');
+      expect(sanitizeFileName('company.txt'), 'company.txt');
+    });
+
     test('uniqueFileName adds -2, -3 before the extension', () {
       expect(uniqueFileName('a.png', {'a.png', 'a-2.png'}), 'a-3.png');
       expect(uniqueFileName('a', {'a'}), 'a-2');
@@ -122,6 +138,66 @@ void main() {
           c, 'POST', '/notes/${note['id']}/attachments/',
           files: {'file': ('a.png', _png)});
       expect(trashed.statusCode, 404);
+    });
+
+    test('unknown index fields and incomplete rows survive upload and delete',
+        () async {
+      final (c, fs) = await folderApp();
+      final note = await createNote(c);
+      final path = attachmentsIndexPath(uuidHex(note['uuid'] as String));
+      final index = {
+        'schema_version': 1,
+        'owner': {'unrecognized': true},
+        'attachments': [
+          {'filename': 'old.png'},
+          {'id': 50},
+          'unknown'
+        ],
+      };
+      await fs.writeText(path, jsonEncode(index));
+      final url = '/notes/${note['id']}/attachments/';
+      final added = await callMultipart(c, 'POST', url,
+          files: {'file': ('old.png', _png)});
+      expect(added.statusCode, 201, reason: added.body);
+      expect(mapOf(added)['url'], endsWith('/old-2.png'));
+      final rows = listOf(await callApi(c, 'GET', url));
+      expect(rows.single['original_filename'], 'old.png');
+      final deleted = await callApi(c, 'DELETE', '$url${rows.single['id']}/');
+      expect(deleted.statusCode, 204);
+      expect(jsonDecode(await fs.readText(path)), index);
+    });
+
+    test('an unreadable attachment index is left untouched', () async {
+      final (c, fs) = await folderApp();
+      final note = await createNote(c);
+      final hex = uuidHex(note['uuid'] as String);
+      final path = attachmentsIndexPath(hex);
+      await fs.writeText(path, 'unreadable');
+      final result = await callMultipart(
+          c, 'POST', '/notes/${note['id']}/attachments/',
+          files: {'file': ('kept.png', _png)});
+      expect(result.statusCode, 503);
+      expect(await fs.readText(path), 'unreadable');
+      expect(fs.paths.where((p) => p.endsWith('kept.png')), isEmpty);
+    });
+
+    test('empty trash keeps files linked from a surviving note', () async {
+      final (c, fs) = await folderApp();
+      final note = await createNote(c);
+      final up = await callMultipart(
+          c, 'POST', '/notes/${note['id']}/attachments/',
+          files: {'file': ('shared.png', _png)});
+      final url = mapOf(up)['url'] as String;
+      final linked = await createNote(c,
+          title: 'Another note', content: '![Shared]($url)');
+      await callApi(c, 'DELETE', '/notes/${note['id']}/');
+      expect((await callApi(c, 'DELETE', '/notes/deleted/empty/')).statusCode,
+          200);
+      expect(await fs.readBytes(folderUrlPath(url)!), _png);
+      expect(
+          mapOf(await callApi(c, 'GET', '/notes/${linked['id']}/'))['content'],
+          contains(url));
+      expect(listOf(await callApi(c, 'GET', '/notes/deleted/')), isEmpty);
     });
 
     test('empty trash removes the attachment files', () async {

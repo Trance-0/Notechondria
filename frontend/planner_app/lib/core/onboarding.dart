@@ -6,12 +6,12 @@ part of notechondria_frontend;
 /// sidebar layout. See `showOnboardingTour`.
 List<TourStep> _onboardingSteps(AppLocalizations l10n) => <TourStep>[
       TourStep(
-        icon: Icons.event_note,
+        icon: Icons.auto_stories_outlined,
         title: l10n.tourPlannerWelcomeTitle,
         body: l10n.tourPlannerWelcomeBody,
       ),
       TourStep(
-        icon: Icons.calendar_month,
+        icon: Icons.collections_bookmark_outlined,
         title: l10n.tourPlannerCoursesTitle,
         body: l10n.tourPlannerCoursesBody,
       ),

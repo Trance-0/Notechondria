@@ -13,10 +13,12 @@ import 'qualification.dart';
 
 const bool kLocalFolderOpfsTestHook = false;
 
-FolderFsException _unsupported(String operation) => FolderFsException(
-    FolderErrorKind.unsupported,
-    operation: operation,
-    cause: 'local folder mode needs a web build');
+/// Folder mode is browser-only. VM fixtures use the stored spelling.
+String normalizeFolderName(String name) => name;
+
+FolderFsException _unsupported(String operation) =>
+    FolderFsException(FolderErrorKind.unsupported,
+        operation: operation, cause: 'local folder mode needs a web build');
 
 class _UnsupportedPicker implements FolderPicker {
   @override

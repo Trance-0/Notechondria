@@ -43,10 +43,7 @@ class _RemoteMedia extends StatelessWidget {
     return Image(
       image: folderAwareImageProvider(imageUrl, folder: _EditorFolder.current),
       fit: fit,
-      errorBuilder: (_, error, stackTrace) {
-        debugPrint('[_RemoteMedia] failed to load image: $imageUrl — $error');
-        return onFail;
-      },
+      errorBuilder: (_, __, ___) => onFail,
     );
   }
 }
@@ -61,6 +58,7 @@ class _AvatarPreviewDialog extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
+      scrollable: true,
       title: const Text('Preview avatar'),
       content: Column(
         mainAxisSize: MainAxisSize.min,
@@ -107,7 +105,6 @@ class _RemoteAvatar extends StatelessWidget {
     this.imageUrl = '',
     this.fallbackImageUrl = '',
     this.fallbackLabel = '',
-    this.fallbackIcon = Icons.person_outline,
   });
 
   final double radius;
@@ -117,7 +114,6 @@ class _RemoteAvatar extends StatelessWidget {
   /// avatar) is empty or fails to load.
   final String fallbackImageUrl;
   final String fallbackLabel;
-  final IconData fallbackIcon;
 
   @override
   Widget build(BuildContext context) {
@@ -132,10 +128,10 @@ class _RemoteAvatar extends StatelessWidget {
       ),
       alignment: Alignment.center,
       child: fallbackLabel.trim().isEmpty
-          ? Icon(fallbackIcon,
+          ? Icon(Icons.person_outline,
               size: radius, color: colorScheme.onSurfaceVariant)
           : Text(
-              fallbackLabel.trim().substring(0, 1).toUpperCase(),
+              fallbackLabel.trim().characters.first.toUpperCase(),
               style: Theme.of(context).textTheme.titleMedium?.copyWith(
                     fontWeight: FontWeight.w700,
                     color: colorScheme.onSurfaceVariant,

@@ -4,7 +4,6 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:typed_data';
-import 'dart:ui' as ui;
 
 import 'package:archive/archive.dart';
 import 'package:file_selector/file_selector.dart';
@@ -47,7 +46,6 @@ part 'core/local_starter.dart';
 part 'core/local_store.dart';
 part 'core/local_trash.dart';
 part 'core/note_loading.dart';
-part 'core/note_sessions.dart';
 part 'core/settings_actions.dart';
 part 'core/settings_helpers.dart';
 part 'core/whats_new.dart';

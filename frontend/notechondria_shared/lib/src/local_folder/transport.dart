@@ -28,12 +28,10 @@ import 'router.dart';
 // and the 503 details), takes the folder lock in the mode of 6.2 R1, runs
 // the handler within the read and write deadlines of 2.9, and answers JSON
 // with `x-notechondria-backend: local-folder`. No request reaches the
-// network from here, except the declared class (b) calendar downloads of
-// F42 (`fetchCalendarUrl`), which go to the user-given feed URL through a
-// plain client of their own.
+// network from here, including legacy calendar feeds.
 
 /// Every route the folder answers (9.1): Phase 1, the Phase 2 content
-/// routes (attachments, covers, history, sessions, front page, heatmap),
+/// routes (attachments, covers, history, sessions, front page),
 /// and the Phase 3 planner routes (events, deadlines, week, feeds).
 LocalBackendRouter localFolderRouter() => LocalBackendRouter([
       ...authSettingsRoutes(),
@@ -112,26 +110,12 @@ class LocalFolderTransport extends http.BaseClient {
     LocalBackendRouter? router,
     this.readDeadline = kFolderReadDeadline,
     this.writeDeadline = kFolderWriteDeadline,
-    http.Client? calendarClient,
-  })  : router = router ?? localFolderRouter(),
-        _calendarClient = calendarClient;
+  }) : router = router ?? localFolderRouter();
 
   final LocalFolderController controller;
   final LocalBackendRouter router;
   final Duration readDeadline;
   final Duration writeDeadline;
-  http.Client? _calendarClient;
-
-  /// The plain third-party client of the F42 calendar downloads: never the
-  /// app's `StorageModeClient`, created on first use (in tests, the zone's
-  /// client of `http.runWithClient`).
-  http.Client get calendarClient => _calendarClient ??= http.Client();
-
-  @override
-  void close() {
-    _calendarClient?.close();
-    _calendarClient = null;
-  }
 
   /// Per note UUID, the body `lastModified` last served to this tab (3.8).
   final Map<String, int> servedLastModified = <String, int>{};
@@ -165,6 +149,9 @@ class LocalFolderTransport extends http.BaseClient {
       final answer = isRead
           ? await _read(route, ctx, left)
           : await _write(route, ctx, left);
+      // All chunks have released their locks. Purged summaries must be
+      // gone from index.json before the user can close this tab.
+      if (ctx.purged) await controller.flushIndex();
       return _encode(request, answer);
     } on LocalHttpError catch (e) {
       return _detail(request, e.status, e.detail);
@@ -186,8 +173,9 @@ class LocalFolderTransport extends http.BaseClient {
       final lost = e.kind == FolderErrorKind.notAllowed ||
           (e.kind == FolderErrorKind.notFound && e.path.isEmpty);
       if (lost) controller.reportFolderError(e, process: process);
-      final detail = (lost ? controller.unavailableDetail(isRead: isRead) : null) ??
-          LocalFolderMessages.requestFailed(method, path, '$e');
+      final detail =
+          (lost ? controller.unavailableDetail(isRead: isRead) : null) ??
+              LocalFolderMessages.requestFailed(method, path, '$e');
       return _detail(request, lost ? 503 : 500, detail);
     } on FolderLayoutException catch (e) {
       return _detail(request, 503, e.message);
@@ -195,7 +183,8 @@ class LocalFolderTransport extends http.BaseClient {
       return _detail(request, 503, e.message);
     } catch (e) {
       final detail = LocalFolderMessages.requestFailed(method, path, '$e');
-      controller.log(LocalFolderLogLevel.warning, scrubSessionSentinels(detail));
+      controller.log(
+          LocalFolderLogLevel.warning, scrubSessionSentinels(detail));
       return _detail(request, 500, detail);
     }
   }
@@ -203,23 +192,33 @@ class LocalFolderTransport extends http.BaseClient {
   /// R1 and R3: the shared lock, with roll-forward when the journal is not
   /// empty; every wait and the handler count against the 8 s deadline.
   Future<LocalResponse> _read(
-      LocalRoute route, _Context ctx, Duration Function() left) {
-    final remaining = left();
-    if (remaining <= Duration.zero) {
-      throw const _Deadline(kDeadlineCauseLockWait);
+      LocalRoute route, _Context ctx, Duration Function() left) async {
+    final folder = controller.folder;
+    while (true) {
+      final remaining = left();
+      if (remaining <= Duration.zero || !identical(folder, controller.folder)) {
+        throw const _Deadline(kDeadlineCauseStalled);
+      }
+      var stage = kDeadlineCauseLockWait;
+      try {
+        return await readWithJournalCheck<LocalResponse>(
+          locks: controller.locks,
+          lockName: controller.lockName,
+          journal: controller.journal!,
+          timeLeft: left,
+          read: (skip) {
+            stage = kDeadlineCauseStalled;
+            ctx.skipPaths = skip;
+            ctx.pageStart = ctx._watch.elapsed;
+            return route.handler(ctx);
+          },
+        ).timeout(remaining, onTimeout: () => throw _Deadline(stage));
+      } on _NextReadPage {
+        // Completed batches have updated either the index or searchScores.
+        // The shared hold is now released, letting a queued writer proceed.
+        continue;
+      }
     }
-    var stage = kDeadlineCauseLockWait;
-    return readWithJournalCheck<LocalResponse>(
-      locks: controller.locks,
-      lockName: controller.lockName,
-      journal: controller.journal!,
-      timeLeft: left,
-      read: (skip) {
-        stage = kDeadlineCauseStalled;
-        ctx.skipPaths = skip;
-        return route.handler(ctx);
-      },
-    ).timeout(remaining, onTimeout: () => throw _Deadline(stage));
   }
 
   /// R1: the exclusive lock for every other method; chunked routes take it
@@ -255,6 +254,10 @@ class LocalFolderTransport extends http.BaseClient {
           }));
 }
 
+class _NextReadPage implements Exception {
+  const _NextReadPage();
+}
+
 class _Context implements LocalHandlerContext {
   _Context(this._transport, this.request,
       {required Stopwatch watch, required Duration deadline})
@@ -265,6 +268,18 @@ class _Context implements LocalHandlerContext {
   final Stopwatch _watch;
   final Duration _deadline;
   bool _started = false;
+  bool purged = false;
+  Duration pageStart = Duration.zero;
+
+  @override
+  bool get pageFull =>
+      request.isRead && _watch.elapsed - pageStart >= kFolderPageBudget;
+
+  @override
+  Never nextReadPage() => throw const _NextReadPage();
+
+  @override
+  final searchScores = <(IndexedFile, IndexedFile?), double?>{};
 
   LocalFolderController get _controller => _transport.controller;
 
@@ -336,7 +351,8 @@ class _Context implements LocalHandlerContext {
       _started = true;
     }
     if (skipPaths.isNotEmpty && paths.any(skipPaths.contains)) {
-      throw const LocalHttpError(503, LocalFolderMessages.writeBlockedByJournal);
+      throw const LocalHttpError(
+          503, LocalFolderMessages.writeBlockedByJournal);
     }
   }
 
@@ -344,24 +360,29 @@ class _Context implements LocalHandlerContext {
   Future<void> commit(JournalRecord record) async {
     _beforeWrite(record.touchedPaths);
     await journal.commit(record);
+    if (record.removals.any((r) => r.path.startsWith('$kTrashNotesDir/')) &&
+        !record.writes.any((w) => isNoteBodyPath(w.path))) {
+      purged = true;
+    }
     for (final w in record.writes) {
       if (isNoteBodyPath(w.path)) await stampNoteSidecar(fs, w.path);
     }
-    await _reindex({for (final w in record.writes) w.path: w.text},
-        removed: [
-          for (final r in record.removals)
-            if (!r.directory) r.path,
-        ],
-        removedDirs: [
-          for (final r in record.removals)
-            if (r.directory) r.path,
-        ]);
+    await _reindex({
+      for (final w in record.writes) w.path: w.text
+    }, removed: [
+      for (final r in record.removals)
+        if (!r.directory) r.path,
+    ], removedDirs: [
+      for (final r in record.removals)
+        if (r.directory) r.path,
+    ]);
   }
 
   @override
   Future<void> writeText(String path, String text) async {
     _beforeWrite([path]);
     await fs.writeText(path, text);
+    _controller.publishChanges([path]);
     await _reindex({path: text});
   }
 
@@ -369,6 +390,7 @@ class _Context implements LocalHandlerContext {
   Future<void> writeBytes(String path, Uint8List bytes) async {
     _beforeWrite([path]);
     await fs.writeBytes(path, bytes);
+    _controller.publishChanges([path]);
     await _reindex({path: ''});
   }
 
@@ -391,28 +413,6 @@ class _Context implements LocalHandlerContext {
 
   @override
   void setBusy(String? line) => _controller.setBusy(line);
-
-  @override
-  Future<LocalFetchAnswer> fetchCalendarUrl(Uri url,
-      {required Duration timeout}) {
-    Future<LocalFetchAnswer> fetch() async {
-      // A fresh request with Accept only: no Authorization, no app header.
-      final request = http.Request('GET', url)
-        ..headers['Accept'] = 'text/calendar, */*;q=0.1';
-      final streamed = await _transport.calendarClient.send(request);
-      final bytes = <int>[];
-      await for (final chunk in streamed.stream) {
-        bytes.addAll(chunk);
-        if (bytes.length > kCalendarFetchMaxBytes) {
-          return LocalFetchAnswer(streamed.statusCode, '', tooLarge: true);
-        }
-      }
-      return LocalFetchAnswer(
-          streamed.statusCode, utf8.decode(bytes, allowMalformed: true));
-    }
-
-    return fetch().timeout(timeout);
-  }
 
   @override
   void log(LocalFolderLogLevel level, String message) =>

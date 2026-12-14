@@ -7,20 +7,24 @@ extension _AppShellNoteCrudX on _AppShellState {
     String? title,
     String? description,
     String? clientDraftId,
+    int? courseId,
   }) async {
     final token = _token;
-    final mode = _settings?['editor_mode']?.toString() ??
-        _profile?['editor_mode']?.toString() ??
-        'P';
+    final mode = _normalizeEditorMode(
+      _settings?['editor_mode'] ??
+          _localSettings['editor_mode'] ??
+          _profile?['editor_mode'],
+    );
     final initialMarkdown =
         (markdown ?? '# ${title ?? 'Untitled note'}\n\n').trim();
-    if (token == null || token.isEmpty) {
+    if (token == null || token.isEmpty || _offline || (courseId ?? 0) < 0) {
       final draft = _buildLocalDraft(
         title: title ?? _extractTitleFromMarkdown(initialMarkdown),
         content: initialMarkdown,
         description: description ?? '',
         editorMode: mode,
         clientDraftId: clientDraftId,
+        metadataJson: jsonEncode({'course_id': courseId}),
       );
       _localDrafts = [draft, ..._localDrafts];
       _localStats = {
@@ -31,7 +35,6 @@ extension _AppShellNoteCrudX on _AppShellState {
       await persistLocalDrafts();
       await persistLocalStats();
       _selectedNote = draft;
-      _selectedIndex = 1;
       refreshState();
       return draft;
     }
@@ -40,16 +43,13 @@ extension _AppShellNoteCrudX on _AppShellState {
       'description': description ?? _excerptFromMarkdown(initialMarkdown),
       'content': initialMarkdown,
       'editor_mode': mode,
-      'course_id': null,
+      'course_id': courseId,
       'client_draft_id': clientDraftId,
-      'metadata_json': jsonEncode({'section': '', 'autosave': false}),
+      'metadata_json': jsonEncode({'course_id': courseId}),
     };
     try {
       final created = await widget.client.createNote(token, payload);
-      await _loadLearnerNotes(reset: true, query: _learnerSearchQuery);
-      _selectedNote = created;
-      _selectedIndex = 1;
-      refreshState();
+      _noteSaved(created);
       return created;
     } catch (error) {
       final draft = storeLocalDraft(
@@ -58,26 +58,27 @@ extension _AppShellNoteCrudX on _AppShellState {
       );
       await persistLocalDrafts();
       await persistLocalStats();
-      final cause = error.toString().replaceFirst('Exception: ', '');
+      final cause = describeRequestFailure(error);
       _selectedNote = draft;
-      _selectedIndex = 1;
       refreshState();
       log(
         level: DebugLogLevel.warning,
         source: 'Planner.Sync.Notes/create',
-        message: 'Note saved locally, cloud create deferred: '
+        message: 'Note saved locally, remote write deferred: '
             'Planner.Sync.Notes/create \u2014 $cause.',
       );
       showMessage(
         'Note saved locally: Planner.Sync.Notes/create \u2014 '
-        'backend unavailable ($cause); kept as draft for next sync.',
+        'write failed ($cause); kept as draft for next sync.',
       );
       return draft;
     }
   }
 
   Future<Map<String, dynamic>> _saveNote(
-      int noteId, Map<String, dynamic> payload) async {
+    int noteId,
+    Map<String, dynamic> payload,
+  ) async {
     if (noteId < 0) {
       final existing = _localDrafts.firstWhere(
         (item) => item['id'] == noteId,
@@ -90,26 +91,32 @@ extension _AppShellNoteCrudX on _AppShellState {
           'no local draft found for id=$noteId.',
         );
       }
-      final updated = _buildLocalDraft(
-        id: noteId,
-        title: payload['title']?.toString() ??
-            existing['title']?.toString() ??
-            'Untitled note',
-        description: payload['description']?.toString() ??
-            existing['description']?.toString() ??
-            '',
-        content: payload['content']?.toString() ??
-            existing['content']?.toString() ??
-            '',
-        editorMode: payload['editor_mode']?.toString() ??
-            existing['editor_mode']?.toString() ??
-            'P',
-        clientDraftId: existing['client_draft_id']?.toString(),
-        createdAt: existing['date_created']?.toString(),
-        metadataJson: payload['metadata_json']?.toString() ??
-            existing['metadata_json']?.toString() ??
-            '{}',
-      );
+      final updated = <String, dynamic>{
+        ...existing,
+        if (payload['custom_meta'] != null)
+          'custom_meta': payload['custom_meta'],
+        'blocks': payload['blocks'] ?? const [],
+        ..._buildLocalDraft(
+          id: noteId,
+          title: payload['title']?.toString() ??
+              existing['title']?.toString() ??
+              'Untitled note',
+          description: payload['description']?.toString() ??
+              existing['description']?.toString() ??
+              '',
+          content: payload['content']?.toString() ??
+              existing['content']?.toString() ??
+              '',
+          editorMode: payload['editor_mode']?.toString() ??
+              existing['editor_mode']?.toString() ??
+              'P',
+          clientDraftId: existing['client_draft_id']?.toString(),
+          createdAt: existing['date_created']?.toString(),
+          metadataJson: payload['metadata_json']?.toString() ??
+              existing['metadata_json']?.toString() ??
+              '{}',
+        ),
+      };
       _localDrafts = _localDrafts
           .map((item) => item['id'] == noteId ? updated : item)
           .toList(growable: false);
@@ -128,19 +135,14 @@ extension _AppShellNoteCrudX on _AppShellState {
     }
     try {
       final updated = await widget.client.updateNote(token, noteId, payload);
-      await _loadLearnerNotes(reset: true, query: _learnerSearchQuery);
-      _selectedNote = updated;
-      refreshState();
+      _noteSaved({...payload, ...updated});
       return updated;
     } catch (error) {
       final sourceNote = _selectedNote?['id'] == noteId
           ? Map<String, dynamic>.from(_selectedNote!)
           : null;
       final fallbackDraft = storeLocalDraft(
-        buildOfflineFallbackDraft(
-          sourceNote: sourceNote,
-          payload: payload,
-        ),
+        buildOfflineFallbackDraft(sourceNote: sourceNote, payload: payload),
       );
       await persistLocalDrafts();
       final cause = error.toString().replaceFirst('Exception: ', '');
@@ -154,7 +156,7 @@ extension _AppShellNoteCrudX on _AppShellState {
       );
       showMessage(
         'Note saved locally: Planner.Sync.Notes/save \u2014 '
-        'backend unavailable ($cause); changes kept as a local draft.',
+        'write failed ($cause); changes kept as a local draft.',
       );
       return fallbackDraft;
     }
@@ -168,8 +170,10 @@ extension _AppShellNoteCrudX on _AppShellState {
     return widget.client.getNoteHistory(token, noteId);
   }
 
-  Future<Map<String, dynamic>> _snapshotNote(int noteId,
-      {String reason = 'manual'}) async {
+  Future<Map<String, dynamic>> _snapshotNote(
+    int noteId, {
+    String reason = 'manual',
+  }) async {
     final token = _token;
     if (token == null || token.isEmpty || noteId < 0) {
       return {'id': noteId, 'reason': reason};
@@ -178,16 +182,19 @@ extension _AppShellNoteCrudX on _AppShellState {
   }
 
   Future<Map<String, dynamic>> _restoreNoteVersion(
-      int noteId, int versionId) async {
+    int noteId,
+    int versionId,
+  ) async {
     final token = _token;
     if (token == null || token.isEmpty || noteId < 0) {
       throw Exception('Sign in to restore notes.');
     }
-    final restored =
-        await widget.client.restoreNoteVersion(token, noteId, versionId);
-    await _loadLearnerNotes(reset: true, query: _learnerSearchQuery);
-    _selectedNote = restored;
-    refreshState();
+    final restored = await widget.client.restoreNoteVersion(
+      token,
+      noteId,
+      versionId,
+    );
+    _noteSaved(restored);
     return restored;
   }
 
@@ -196,7 +203,10 @@ extension _AppShellNoteCrudX on _AppShellState {
       final file = await openFile(
         acceptedTypeGroups: [
           const XTypeGroup(
-              label: 'Markdown', extensions: ['md', 'markdown', 'txt']),
+            label: 'Markdown',
+            uniformTypeIdentifiers: ['public.data'],
+            extensions: ['md', 'markdown', 'mdx', 'txt'],
+          ),
         ],
       );
       if (file == null) {
@@ -219,20 +229,21 @@ extension _AppShellNoteCrudX on _AppShellState {
       final detail = note['content'] != null
           ? note
           : await _fetchNoteDetail(note['id'] as int);
-      final location = await getSaveLocation(
-        suggestedName: '${detail['title'] ?? 'note'}.md',
-        acceptedTypeGroups: [
-          const XTypeGroup(label: 'Markdown', extensions: ['md']),
-        ],
+      final name = "${detail['title'] ?? 'note'}".replaceAll(
+        RegExp(r'[\\/:*?"<>|]'),
+        '_',
       );
-      if (location == null) {
+      final bytes = Uint8List.fromList(
+        utf8.encode(detail['content']?.toString() ?? _noteToMarkdown(detail)),
+      );
+      if (!await saveKnowledgeFile(
+        bytes,
+        '$name.md',
+        'text/markdown',
+        const XTypeGroup(label: 'Markdown', extensions: ['md']),
+      )) {
         return;
       }
-      final bytes = Uint8List.fromList(utf8
-          .encode(detail['content']?.toString() ?? _noteToMarkdown(detail)));
-      final file = XFile.fromData(bytes,
-          name: '${detail['title'] ?? 'note'}.md', mimeType: 'text/markdown');
-      await file.saveTo(location.path);
       showMessage("Exported '${detail['title'] ?? 'note'}'.");
     } catch (error) {
       showMessage(error.toString().replaceFirst('Exception: ', ''));

@@ -32,24 +32,18 @@ String _noteToMarkdown(Map<String, dynamic> note) {
   return buffer.toString();
 }
 
-/// Normalizes a [DateTime] to its date-only local representation.
-DateTime _dateOnly(DateTime value) =>
-    DateTime(value.year, value.month, value.day);
-
-/// Builds markdown with the note title stored as the first H1 heading.
+/// Both fields are already separate. A heading in the body is user content.
 String _composeMarkdown(String title, String body) {
   final normalizedTitle = title.trim().isEmpty ? 'Untitled note' : title.trim();
-  final normalizedBody = _bodyWithoutTitle(body);
-  return '# $normalizedTitle\n\n$normalizedBody'.trim();
+  return body.isEmpty ? '# $normalizedTitle' : '# $normalizedTitle\n\n$body';
 }
 
-/// Removes the top-level H1 from markdown editor text for body-only editing.
-String _bodyWithoutTitle(String markdown) {
-  final lines = markdown.split('\n');
-  if (lines.isNotEmpty && lines.first.trim().startsWith('# ')) {
-    return lines.skip(1).join('\n').trimLeft();
+String _bodyWithoutTitle(String markdown, {String? title}) {
+  final header = RegExp(r'^# ([^\r\n]*)(?:\r?\n){0,2}').firstMatch(markdown);
+  if (header == null || (title != null && header[1]!.trim() != title.trim())) {
+    return markdown;
   }
-  return markdown;
+  return markdown.substring(header.end);
 }
 
 /// Extracts the first markdown H1 as the note title.
@@ -120,40 +114,11 @@ Map<String, dynamic> _decodeNoteMetadata(String raw) {
   }
 }
 
-/// Formats a local time for save status and activity surfaces.
-String _formatTime(DateTime value) {
-  final hour = value.hour % 12 == 0 ? 12 : value.hour % 12;
-  final suffix = value.hour >= 12 ? 'PM' : 'AM';
-  return '$hour:${value.minute.toString().padLeft(2, '0')} $suffix';
-}
-
-/// Build-time configurable backend URL: pass --dart-define=DEFAULT_API_URL=https://your-backend.com/api/v1
-const _kDefaultApiUrl = String.fromEnvironment('DEFAULT_API_URL',
-    defaultValue: 'https://notechondria.trance-0.com/api/v1');
-
-/// Build-time app version. The release pipeline should pass
-/// `--dart-define=APP_VERSION=$(cat VERSION)` so the splash screen and any
-/// debug surface report the same version as the Docker image tag. The
-/// default tracks the value committed to the repo's ./VERSION file at the
-/// time of writing — bump both together.
+/// Release builds supply APP_VERSION from the repository VERSION file.
 const _kAppVersion =
-    String.fromEnvironment('APP_VERSION', defaultValue: '0.1.21');
+    String.fromEnvironment('APP_VERSION', defaultValue: 'dev');
 
-String _defaultApiBaseUrl() {
-  if (kIsWeb) {
-    final base = Uri.base;
-    final origin =
-        '${base.scheme}://${base.host}${base.hasPort ? ':${base.port}' : ''}';
-    if (base.host == 'localhost' || base.host == '127.0.0.1') {
-      return '$origin/api/v1';
-    }
-    // Static hosting (e.g. GitHub Pages) - API is cross-origin
-    if (base.host.endsWith('.github.io')) {
-      return _kDefaultApiUrl;
-    }
-  }
-  return _kDefaultApiUrl;
-}
+const _defaultApiBaseUrl = HttpClientInternalsMixin.defaultApiBaseUrl;
 
 String _slugifyLocalText(String value, {String fallback = 'item'}) {
   final normalized = value
@@ -185,10 +150,9 @@ String _apiOrigin(String? baseUrl) {
         ? Uri.base.origin
         : '';
   }
-  return parsed
-      .replace(path: '', query: '', fragment: '')
-      .toString()
-      .replaceAll(RegExp(r'/$'), '');
+  return parsed.scheme == 'https' || parsed.scheme == 'http'
+      ? parsed.origin
+      : '';
 }
 
 String _resolveRemoteUrl(String raw, {String? apiBaseUrl}) {
@@ -227,22 +191,6 @@ String _resolveRemoteUrl(String raw, {String? apiBaseUrl}) {
   }
   return '$origin/$normalized';
 }
-
-/// Theme preset labels exposed in settings.
-const Map<String, String> _themePresetEntries = {
-  'teal': 'Teal',
-  'amber': 'Amber',
-  'blue': 'Blue',
-  'rose': 'Rose',
-  'mint': 'Mint',
-  'slate': 'Slate',
-  'emerald': 'Emerald',
-  'orange': 'Orange',
-  'indigo': 'Indigo',
-  'red': 'Red',
-  'cyan': 'Cyan',
-  'lime': 'Lime',
-};
 
 /// Resolves the Material seed color for a saved theme preset.
 Color _themeSeed(String preset) {
@@ -534,78 +482,8 @@ List<String> _validateMarkdownSpec(String markdown) {
   return warnings;
 }
 
-/// Animates a child with a staggered fade + optional slide entrance.
-///
-/// Use [index] to stagger items in a list: each successive item starts its
-/// animation [staggerDelay] later (default 50ms per index). The slide comes
-/// from the direction specified by [slideOffset] (default: 4% from the bottom).
-class _StaggeredFadeIn extends StatefulWidget {
-  const _StaggeredFadeIn({
-    required this.index,
-    required this.child,
-    this.duration = const Duration(milliseconds: 350),
-    this.staggerDelay = const Duration(milliseconds: 50),
-    this.slideOffset = const Offset(0, 0.04),
-  });
-
-  final int index;
-  final Widget child;
-  final Duration duration;
-  final Duration staggerDelay;
-  final Offset slideOffset;
-
-  @override
-  State<_StaggeredFadeIn> createState() => _StaggeredFadeInState();
-}
-
-class _StaggeredFadeInState extends State<_StaggeredFadeIn>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _controller;
-  late final Animation<double> _opacity;
-  late final Animation<Offset> _slide;
-  Timer? _delayTimer;
-
-  @override
-  void initState() {
-    super.initState();
-    _controller = AnimationController(vsync: this, duration: widget.duration);
-    _opacity = CurvedAnimation(parent: _controller, curve: Curves.easeOut);
-    _slide = Tween<Offset>(begin: widget.slideOffset, end: Offset.zero)
-        .animate(CurvedAnimation(parent: _controller, curve: Curves.easeOut));
-    // Cap stagger index so items beyond the first visible batch animate
-    // almost instantly instead of accumulating multi-second delays.
-    final effectiveIndex = widget.index.clamp(0, 10);
-    final delay = widget.staggerDelay * effectiveIndex;
-    if (delay > Duration.zero) {
-      _delayTimer = Timer(delay, () {
-        if (mounted) _controller.forward();
-      });
-    } else {
-      _controller.forward();
-    }
-  }
-
-  @override
-  void dispose() {
-    _delayTimer?.cancel();
-    _controller.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return FadeTransition(
-      opacity: _opacity,
-      child: SlideTransition(
-        position: _slide,
-        child: widget.child,
-      ),
-    );
-  }
-}
-
 /// Shows a fullscreen dialog with a slide-from-right + fade entrance and
-/// a gaussian-blurred backdrop.
+/// a dedicated messenger so feedback stays visible above the underlying page.
 Future<T?> _showSlideInDialog<T>({
   required BuildContext context,
   required WidgetBuilder builder,
@@ -617,25 +495,9 @@ Future<T?> _showSlideInDialog<T>({
     barrierLabel: MaterialLocalizations.of(context).modalBarrierDismissLabel,
     barrierColor: Colors.transparent,
     transitionDuration: const Duration(milliseconds: 300),
-    pageBuilder: (context, animation, secondaryAnimation) {
-      return Stack(
-        children: [
-          // Blurred + tinted backdrop.
-          Positioned.fill(
-            child: GestureDetector(
-              onTap:
-                  barrierDismissible ? () => Navigator.of(context).pop() : null,
-              behavior: HitTestBehavior.opaque,
-              child: BackdropFilter(
-                filter: ui.ImageFilter.blur(sigmaX: 6, sigmaY: 6),
-                child: ColoredBox(color: Colors.black.withValues(alpha: 0.35)),
-              ),
-            ),
-          ),
-          builder(context),
-        ],
-      );
-    },
+    pageBuilder: (context, animation, secondaryAnimation) => ScaffoldMessenger(
+      child: Scaffold(body: Builder(builder: builder)),
+    ),
     transitionBuilder: (context, animation, secondaryAnimation, child) {
       final curved = CurvedAnimation(parent: animation, curve: Curves.easeOut);
       return FadeTransition(

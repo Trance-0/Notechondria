@@ -6,7 +6,7 @@ part of notechondria_frontend;
 /// sidebar layout. See `showOnboardingTour`.
 List<TourStep> _onboardingSteps(AppLocalizations l10n) => <TourStep>[
       TourStep(
-        icon: Icons.dashboard_customize_outlined,
+        icon: Icons.auto_stories_outlined,
         title: l10n.tourPortalWelcomeTitle,
         body: l10n.tourPortalWelcomeBody,
       ),
@@ -16,9 +16,14 @@ List<TourStep> _onboardingSteps(AppLocalizations l10n) => <TourStep>[
         body: l10n.tourPortalExploreBody,
       ),
       TourStep(
-        icon: Icons.open_in_new,
+        icon: Icons.bookmarks_outlined,
         title: l10n.tourPortalAppsTitle,
         body: l10n.tourPortalAppsBody,
+      ),
+      TourStep(
+        icon: Icons.tune,
+        title: l10n.tourEditorToolsTitle,
+        body: l10n.tourEditorToolsBody,
       ),
     ];
 
@@ -29,7 +34,7 @@ extension _AppShellOnboardingX on _AppShellState {
   /// (a brand-new user should meet the tour first, not three overlays
   /// at once).
   bool _maybeShowOnboarding() {
-    if (!mounted || _localStats['onboarding_seen'] == true) return false;
+    if (!mounted || ModalRoute.of(context)?.isCurrent != true || _localStats['onboarding_seen'] == true) return false;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       unawaited(_runOnboarding(stampSeen: true));

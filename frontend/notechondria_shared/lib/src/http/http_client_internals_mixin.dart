@@ -65,6 +65,18 @@ const int _kSlowStartupRequestMs = 3000;
 /// }
 /// ```
 mixin HttpClientInternalsMixin {
+  /// Local gateways proxy the API on the same port. Other hosts and native
+  /// apps use the backend chosen at build time.
+  static String defaultApiBaseUrl() {
+    if (kIsWeb && const {'localhost', '127.0.0.1', '::1'}.contains(Uri.base.host)) {
+      return '${Uri.base.origin}/api/v1';
+    }
+    return const String.fromEnvironment(
+      'DEFAULT_API_URL',
+      defaultValue: 'https://notechondria.trance-0.com/api/v1',
+    );
+  }
+
   /// The shared `http.Client` instance the host uses for outbound
   /// requests. Exposed via getter so the mixin can be on a class
   /// that holds the field privately.
@@ -85,6 +97,30 @@ mixin HttpClientInternalsMixin {
   /// public-field pattern as `debugSnapshot`.
   ValueNotifier<List<ApiDebugSnapshot>> get debugHistory;
 
+  String get baseUrl => '';
+
+  /// The three app clients share authenticated JSON routes.
+  Future<dynamic> requestJson(
+    String method,
+    String path,
+    String token, {
+    Map<String, dynamic>? data,
+  }) async {
+    final uri = Uri.parse('$baseUrl$path');
+    final request = http.Request(method, uri)
+      ..headers.addAll(
+        headers(token: token, includeJsonContentType: data != null),
+      );
+    if (data != null) request.body = jsonEncode(data);
+    final response = await send(
+      method,
+      uri,
+      () async => http.Response.fromStream(await httpClient.send(request)),
+      requestBytes: request.bodyBytes.length,
+    );
+    return decode(response, uri: uri, method: method);
+  }
+
   /// Per-app log-tag prefix: `'Editor'` / `'Planner'` / `'Portal'`.
   /// Drives the `Editor.HTTP/request` / `Planner.HTTP/response`
   /// / `Portal.HTTP/request_failed` source tags emitted by `send`.
@@ -100,7 +136,8 @@ mixin HttpClientInternalsMixin {
   /// Inside a startup pass (`runWithStartupBudget`) the request is
   /// bounded by that pass's [StartupRequestBudget] and fails with a
   /// [BackendStartupTimeout] instead of waiting forever on an
-  /// unresponsive server. Outside a pass the request is unbounded, as
+  /// unresponsive server. Use runOutsideStartupBudget for background work.
+  /// Outside a pass the request is unbounded, as
   /// before, so long user-initiated calls (uploads, GitHub push) are not
   /// cut off.
   Future<http.Response> send(
@@ -156,18 +193,20 @@ mixin HttpClientInternalsMixin {
         DebugLogLevel.warning,
         '$tag.HTTP/request_failed',
         'HTTP request failed: $tag.HTTP/request_failed — '
-            '$method ${uri.authority}${uri.path} after ${elapsedMs}ms: $cause.',
+            '$method ${uri.host}${uri.path} after ${elapsedMs}ms: $cause.',
       );
-      _recordDebugSnapshot(ApiDebugSnapshot(
-        recordedAt: DateTime.now(),
-        method: method,
-        url: uri.toString(),
-        statusCode: 0,
-        contentType: '',
-        bodyPreview: error.toString(),
-        looksLikeHtml: false,
-        note: 'Request failed before a response was received.',
-      ));
+      _recordDebugSnapshot(
+        ApiDebugSnapshot(
+          recordedAt: DateTime.now(),
+          method: method,
+          url: _withoutQuery(uri),
+          statusCode: 0,
+          contentType: '',
+          bodyPreview: cause,
+          looksLikeHtml: false,
+          note: 'Request failed before a response was received.',
+        ),
+      );
       // Keep the startup timeout intact: its shaped message names the
       // startup pass and is what the backend-unavailable banner parses.
       if (error is BackendStartupTimeout) rethrow;
@@ -206,22 +245,26 @@ mixin HttpClientInternalsMixin {
         // Empty-body errors used to throw without recording a debug
         // snapshot or a §1.7-shaped message — an invisible failure
         // (reported against api-key rotation: "no effective log").
-        _recordDebugSnapshot(ApiDebugSnapshot(
-          recordedAt: DateTime.now(),
-          method: method,
-          url: uri.toString(),
-          statusCode: response.statusCode,
-          contentType: contentType,
-          bodyPreview: '',
-          looksLikeHtml: false,
-          note: 'The error response had an empty body.',
-        ));
-        throw Exception(shapedErrorMessage(
-          statusCode: response.statusCode,
-          uri: uri,
-          method: method,
-          data: 'HTTP ${response.statusCode} with an empty response body',
-        ));
+        _recordDebugSnapshot(
+          ApiDebugSnapshot(
+            recordedAt: DateTime.now(),
+            method: method,
+            url: _withoutQuery(uri),
+            statusCode: response.statusCode,
+            contentType: contentType,
+            bodyPreview: '',
+            looksLikeHtml: false,
+            note: 'The error response had an empty body.',
+          ),
+        );
+        throw Exception(
+          shapedErrorMessage(
+            statusCode: response.statusCode,
+            uri: uri,
+            method: method,
+            data: 'HTTP ${response.statusCode} with an empty response body',
+          ),
+        );
       }
       return {};
     }
@@ -229,20 +272,27 @@ mixin HttpClientInternalsMixin {
     try {
       data = jsonDecode(body);
     } on FormatException {
-      _recordDebugSnapshot(ApiDebugSnapshot(
-        recordedAt: DateTime.now(),
-        method: method,
-        url: uri.toString(),
-        statusCode: response.statusCode,
-        contentType: contentType,
-        bodyPreview: _previewBody(body),
-        looksLikeHtml: looksLikeHtml,
-        note: looksLikeHtml
-            ? 'The response body looks like HTML, not JSON.'
-            : 'The response body is not valid JSON.',
-      ));
-      final message =
-          _formatDecodeError(uri, method, response, contentType, looksLikeHtml);
+      _recordDebugSnapshot(
+        ApiDebugSnapshot(
+          recordedAt: DateTime.now(),
+          method: method,
+          url: _withoutQuery(uri),
+          statusCode: response.statusCode,
+          contentType: contentType,
+          bodyPreview: _privatePath(uri) ? '' : _previewBody(body),
+          looksLikeHtml: looksLikeHtml,
+          note: looksLikeHtml
+              ? 'The response body looks like HTML, not JSON.'
+              : 'The response body is not valid JSON.',
+        ),
+      );
+      final message = _formatDecodeError(
+        uri,
+        method,
+        response,
+        contentType,
+        looksLikeHtml,
+      );
       logger?.call(
         DebugLogLevel.warning,
         '$httpLogTagPrefix.HTTP/response',
@@ -250,22 +300,26 @@ mixin HttpClientInternalsMixin {
       );
       throw Exception(message);
     }
-    _recordDebugSnapshot(ApiDebugSnapshot(
-      recordedAt: DateTime.now(),
-      method: method,
-      url: uri.toString(),
-      statusCode: response.statusCode,
-      contentType: contentType,
-      bodyPreview: _previewBody(body),
-      looksLikeHtml: looksLikeHtml,
-    ));
-    if (response.statusCode >= 400) {
-      throw Exception(shapedErrorMessage(
-        statusCode: response.statusCode,
-        uri: uri,
+    _recordDebugSnapshot(
+      ApiDebugSnapshot(
+        recordedAt: DateTime.now(),
         method: method,
-        data: data,
-      ));
+        url: _withoutQuery(uri),
+        statusCode: response.statusCode,
+        contentType: contentType,
+        bodyPreview: _privatePath(uri) ? '' : _previewBody(body),
+        looksLikeHtml: looksLikeHtml,
+      ),
+    );
+    if (response.statusCode >= 400) {
+      throw Exception(
+        shapedErrorMessage(
+          statusCode: response.statusCode,
+          uri: uri,
+          method: method,
+          data: data,
+        ),
+      );
     }
     return data;
   }
@@ -358,6 +412,11 @@ mixin HttpClientInternalsMixin {
     return data.toString();
   }
 
+  bool _privatePath(Uri uri) => uri.pathSegments.any(
+        const {'auth', 'settings', 'bookmarks', 'integrations', 'export'}
+            .contains,
+      );
+
   String _previewBody(String body) {
     final compact = body.replaceAll(RegExp(r'\s+'), ' ').trim();
     if (compact.length <= 240) return compact;
@@ -386,7 +445,7 @@ mixin HttpClientInternalsMixin {
   }
 
   String _withoutQuery(Uri uri) {
-    final text = uri.toString();
+    final text = uri.replace(userInfo: '').toString();
     final cut = text.indexOf(RegExp('[?#]'));
     return cut < 0 ? text : text.substring(0, cut);
   }

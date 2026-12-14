@@ -72,7 +72,8 @@ extension _AppShellLocalTrashX on _AppShellState {
     }
     final restored = {
       ...Map<String, dynamic>.from(raw),
-      'id': _LocalAppStore.newDraftId(),
+      'id': -DateTime.now().microsecondsSinceEpoch,
+      'client_draft_id': _LocalAppStore.newDraftId(),
       'last_edit': DateTime.now().toUtc().toIso8601String(),
     };
     _localDrafts = [..._localDrafts, restored];
@@ -88,11 +89,11 @@ extension _AppShellLocalTrashX on _AppShellState {
       source: 'Editor.LocalStore/restore_trashed_draft',
       message: 'Draft restored from local recycle bin: '
           'Editor.LocalStore/restore_trashed_draft \u2014 '
-          "'$title' re-added as a local draft; cloud copy left untouched.",
+          "'$title' re-added as a local draft; original left untouched.",
     );
     return ActionFeedback(
       message: 'Draft restored: Editor.LocalStore/restore_trashed_draft \u2014 '
-          "'$title' is back under Drafts. The cloud copy was not touched.",
+          "'$title' is back under Drafts. The original was not changed.",
     );
   }
 
@@ -109,7 +110,8 @@ extension _AppShellLocalTrashX on _AppShellState {
     }
     final restored = {
       ...Map<String, dynamic>.from(raw),
-      'id': _LocalAppStore.newCourseId(),
+      'id': -DateTime.now().microsecondsSinceEpoch,
+      'client_course_id': _LocalAppStore.newCourseId(),
       'last_edit': DateTime.now().toUtc().toIso8601String(),
     };
     _localCourses = [..._localCourses, restored];
@@ -125,12 +127,12 @@ extension _AppShellLocalTrashX on _AppShellState {
       source: 'Editor.LocalStore/restore_trashed_course',
       message: 'Category restored from local recycle bin: '
           'Editor.LocalStore/restore_trashed_course \u2014 '
-          "'$title' re-added as a local category; cloud copy left untouched.",
+          "'$title' re-added as a local category; original left untouched.",
     );
     return ActionFeedback(
       message:
           'Category restored: Editor.LocalStore/restore_trashed_course \u2014 '
-          "'$title' is back. The cloud copy was not touched.",
+          "'$title' is back. The original was not changed.",
     );
   }
 
@@ -144,108 +146,119 @@ extension _AppShellLocalTrashX on _AppShellState {
       context: context,
       isScrollControlled: true,
       builder: (ctx) {
-        return StatefulBuilder(builder: (ctx, rebuild) {
-          final drafts = List<Map<String, dynamic>>.from(_localTrashedDrafts);
-          final courses = List<Map<String, dynamic>>.from(_localTrashedCourses);
-          return SafeArea(
-            child: ConstrainedBox(
-              constraints: BoxConstraints(
-                maxHeight: MediaQuery.of(ctx).size.height * 0.7,
-              ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(20, 16, 20, 4),
-                    child: Text(
-                      'Local recycle bin',
-                      style: Theme.of(ctx).textTheme.titleMedium?.copyWith(
-                            fontWeight: FontWeight.w700,
-                          ),
+        return StatefulBuilder(
+          builder: (ctx, rebuild) {
+            final drafts = List<Map<String, dynamic>>.from(_localTrashedDrafts);
+            final courses = List<Map<String, dynamic>>.from(
+              _localTrashedCourses,
+            );
+            return SafeArea(
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxHeight: MediaQuery.of(ctx).size.height * 0.7,
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(20, 16, 20, 4),
+                      child: Text(
+                        'Local recycle bin',
+                        style: Theme.of(ctx).textTheme.titleMedium?.copyWith(
+                              fontWeight: FontWeight.w700,
+                            ),
+                      ),
                     ),
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
-                    child: Text(
-                      'Drafts and categories kept here for 30 days after a '
-                      'successful cloud sync. Restore to bring one back as a '
-                      'local copy without touching the cloud version.',
-                      style: Theme.of(ctx).textTheme.bodySmall,
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
+                      child: Text(
+                        'Drafts and categories stay here for 30 days after sync or deletion. '
+                        'Restore creates a new local copy.',
+                        style: Theme.of(ctx).textTheme.bodySmall,
+                      ),
                     ),
-                  ),
-                  const Divider(height: 1),
-                  Expanded(
-                    child: ListView(
-                      padding: EdgeInsets.zero,
-                      children: [
-                        if (drafts.isEmpty && courses.isEmpty)
-                          const Padding(
-                            padding: EdgeInsets.all(32),
-                            child: Center(
-                              child: Text(
-                                'Nothing in the local recycle bin yet.',
+                    const Divider(height: 1),
+                    Expanded(
+                      child: ListView(
+                        padding: EdgeInsets.zero,
+                        children: [
+                          if (drafts.isEmpty && courses.isEmpty)
+                            const Padding(
+                              padding: EdgeInsets.all(32),
+                              child: Center(
+                                child: Text(
+                                  'Nothing in the local recycle bin yet.',
+                                ),
                               ),
                             ),
-                          ),
-                        for (final entry in drafts)
-                          ListTile(
-                            leading: const Icon(Icons.description_outlined),
-                            title: Text(
-                              (entry['draft'] as Map?)?['title']?.toString() ??
-                                  'Untitled draft',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
+                          for (final entry in drafts)
+                            ListTile(
+                              leading: const Icon(Icons.description_outlined),
+                              title: Text(
+                                (entry['draft'] as Map?)?['title']
+                                        ?.toString() ??
+                                    'Untitled draft',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              subtitle: Text(
+                                'Draft \u00b7 trashed ${_formatTrashedAt(entry['trashed_at'])}',
+                              ),
+                              trailing: TextButton.icon(
+                                icon: const Icon(Icons.restore),
+                                label: Text(
+                                  AppLocalizations.of(ctx).commonRestore,
+                                ),
+                                onPressed: () async {
+                                  final feedback = await _restoreTrashedDraft(
+                                    entry,
+                                  );
+                                  if (mounted) {
+                                    showMessage(feedback.message);
+                                  }
+                                  if (ctx.mounted) rebuild(() {});
+                                },
+                              ),
                             ),
-                            subtitle: Text(
-                              'Draft \u00b7 trashed ${_formatTrashedAt(entry['trashed_at'])}',
+                          for (final entry in courses)
+                            ListTile(
+                              leading: const Icon(Icons.folder_outlined),
+                              title: Text(
+                                (entry['course'] as Map?)?['title']
+                                        ?.toString() ??
+                                    'Untitled category',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              subtitle: Text(
+                                'Category \u00b7 trashed ${_formatTrashedAt(entry['trashed_at'])}',
+                              ),
+                              trailing: TextButton.icon(
+                                icon: const Icon(Icons.restore),
+                                label: Text(
+                                  AppLocalizations.of(ctx).commonRestore,
+                                ),
+                                onPressed: () async {
+                                  final feedback = await _restoreTrashedCourse(
+                                    entry,
+                                  );
+                                  if (mounted) {
+                                    showMessage(feedback.message);
+                                  }
+                                  if (ctx.mounted) rebuild(() {});
+                                },
+                              ),
                             ),
-                            trailing: TextButton.icon(
-                              icon: const Icon(Icons.restore),
-                              label: const Text('Restore'),
-                              onPressed: () async {
-                                final feedback =
-                                    await _restoreTrashedDraft(entry);
-                                if (mounted) {
-                                  showMessage(feedback.message);
-                                }
-                                if (ctx.mounted) rebuild(() {});
-                              },
-                            ),
-                          ),
-                        for (final entry in courses)
-                          ListTile(
-                            leading: const Icon(Icons.folder_outlined),
-                            title: Text(
-                              (entry['course'] as Map?)?['title']?.toString() ??
-                                  'Untitled category',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                            subtitle: Text(
-                              'Category \u00b7 trashed ${_formatTrashedAt(entry['trashed_at'])}',
-                            ),
-                            trailing: TextButton.icon(
-                              icon: const Icon(Icons.restore),
-                              label: const Text('Restore'),
-                              onPressed: () async {
-                                final feedback =
-                                    await _restoreTrashedCourse(entry);
-                                if (mounted) {
-                                  showMessage(feedback.message);
-                                }
-                                if (ctx.mounted) rebuild(() {});
-                              },
-                            ),
-                          ),
-                      ],
+                        ],
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
-            ),
-          );
-        });
+            );
+          },
+        );
       },
     );
   }

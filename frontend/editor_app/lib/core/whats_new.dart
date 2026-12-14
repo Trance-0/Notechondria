@@ -65,6 +65,14 @@ const _kFeatureUpdates = <FeatureUpdate>[
         'with its timing.',
     icon: Icons.copy_all_outlined,
   ),
+  FeatureUpdate(
+    version: '0.1.204',
+    title: 'Find notes by topic or reading history',
+    description: 'Browse automatic topics, bookmark a note, or reopen it '
+        'from History. In the editor, open Version history to compare '
+        'a saved version before restoring it.',
+    icon: Icons.bookmarks_outlined,
+  ),
 ];
 
 extension _AppShellWhatsNewX on _AppShellState {

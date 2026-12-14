@@ -69,7 +69,8 @@ Future<Map<String, Object?>> _payload(
 void _checkTitle(List<CourseRecord> courses, String title,
     {CourseRecord? except}) {
   final lower = title.toLowerCase();
-  if (courses.any((c) => c.path != except?.path && c.title.toLowerCase() == lower)) {
+  if (courses
+      .any((c) => c.path != except?.path && c.title.toLowerCase() == lower)) {
     throw LocalHttpError(400, LocalFolderMessages.courseTitleTaken(title));
   }
 }
@@ -115,8 +116,10 @@ Future<LocalResponse> _create(LocalHandlerContext ctx) async {
   }
   final manifest = await readFolderManifest(ctx.fs);
   if (manifest == null) {
-    throw LocalHttpError(503,
-        LocalFolderMessages.manifestMissing(ctx.folderName, importPending: false));
+    throw LocalHttpError(
+        503,
+        LocalFolderMessages.manifestMissing(ctx.folderName,
+            importPending: false));
   }
   final (next, id) = manifest.allocate('course');
   final slug = await uniqueCourseSlug(ctx.fs, title);
@@ -151,7 +154,8 @@ Future<LocalResponse> _update(LocalHandlerContext ctx) async {
     }
     changes['title'] = title;
   }
-  if (b.has('description')) changes['description'] = b.string('description') ?? '';
+  if (b.has('description'))
+    changes['description'] = b.string('description') ?? '';
   if (b.has('icon')) changes['icon'] = b.integer('icon');
   if (b.has('color_hue')) changes['color_hue'] = _hue(b);
   final updated = course.copyWith(
@@ -167,8 +171,8 @@ Future<LocalResponse> _detail(LocalHandlerContext ctx) async {
 
 Future<LocalResponse> _open(LocalHandlerContext ctx) async {
   final course = await _courseById(ctx, ctx.request.intParam('id'));
-  final updated = course
-      .copyWith({'last_opened_at': ctx.now().toUtc().toIso8601String()});
+  final updated =
+      course.copyWith({'last_opened_at': ctx.now().toUtc().toIso8601String()});
   await ctx.writeText(updated.path, updated.encode());
   return LocalResponse(200, await _payload(ctx, updated));
 }
@@ -186,7 +190,8 @@ Future<LocalResponse> _reorder(LocalHandlerContext ctx) async {
   final order = <int>[];
   for (final raw in ids) {
     final id = raw is int ? raw : int.tryParse('$raw');
-    if (id != null && byId.containsKey(id) && !order.contains(id)) order.add(id);
+    if (id != null && byId.containsKey(id) && !order.contains(id))
+      order.add(id);
   }
   final writes = <JournalWrite>[];
   for (var i = 0; i < order.length; i++) {
@@ -221,7 +226,8 @@ Future<LocalResponse> _courseNotes(LocalHandlerContext ctx) async {
   final limit = b.integer('limit');
   if (limit == null) return LocalResponse(200, rows(notes));
   final size = limit.clamp(1, 100);
-  final offset = (b.integer('offset') ?? 0) < 0 ? 0 : (b.integer('offset') ?? 0);
+  final offset =
+      (b.integer('offset') ?? 0) < 0 ? 0 : (b.integer('offset') ?? 0);
   return LocalResponse(200, {
     'results': rows(notes.skip(offset).take(size)),
     'total': notes.length,
@@ -233,14 +239,16 @@ Future<LocalResponse> _courseNotes(LocalHandlerContext ctx) async {
 
 /// Nulls `course_id` in every record of [path] that names [id]; one file
 /// per chunk (R4). The file keeps its shape (a list, or a keyed list).
-Future<void> _detachRecords(LocalHandlerContext ctx, String path, int id) async {
+Future<void> _detachRecords(
+    LocalHandlerContext ctx, String path, int id) async {
   final text = await readTextOrNull(ctx.fs, path);
   if (text == null) return;
   final json = decodeJsonValue(text);
   final records = recordListOf(json);
   if (records == null || !records.any((r) => r['course_id'] == id)) return;
   final updated = [
-    for (final r in records) r['course_id'] == id ? {...r, 'course_id': null} : r,
+    for (final r in records)
+      r['course_id'] == id ? {...r, 'course_id': null} : r,
   ];
   final key = json is Map ? recordListKeyOf(json) : null;
   final out = key == null ? updated : {...(json as Map), key: updated};
@@ -285,8 +293,8 @@ Future<LocalResponse> _delete(LocalHandlerContext ctx) async {
         for (final n in named)
           JournalWrite(
               n.path,
-              encodeNoteFile(frontmatterWith(n.frontmatter, courseSlug: null),
-                  n.note.body,
+              encodeNoteFile(
+                  frontmatterWith(n.frontmatter, courseSlug: null), n.note.body,
                   path: n.path),
               expect: n.expect),
       ]));
@@ -298,8 +306,16 @@ Future<LocalResponse> _delete(LocalHandlerContext ctx) async {
     for (final path in const [kPlannerEventsPath, kPlannerFeedsPath]) {
       await ctx.chunk(() => _detachRecords(ctx, path, id));
     }
-    await ctx.chunk(() => ctx.commit(
-        ctx.journal.newRecord(const [], [JournalRemoval(course.path)])));
+    await ctx.chunk(() async {
+      await refreshNoteListing(ctx, trashed: true);
+      if (indexedNotes(ctx.index, trashed: true)
+          .any((n) => n.courseSlug == course.slug)) {
+        throw const LocalHttpError(409,
+            'Course not deleted: Shared.LocalFolder/courses — notes were moved into this course. Retry to include them.');
+      }
+      await ctx.commit(
+          ctx.journal.newRecord(const [], [JournalRemoval(course.path)]));
+    });
   } finally {
     ctx.setBusy(null);
   }

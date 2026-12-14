@@ -39,6 +39,20 @@ void main() {
     });
   });
 
+  test('malformed folder URLs stay local and never use NetworkImage', () async {
+    for (final input in [
+      'nc-folder:bad',
+      'NC-FOLDER://oops',
+      'nc-folder:///assets/%2e%2e/x'
+    ]) {
+      expect(isFolderUrl(input), isTrue);
+      expect(folderPathForUrl(input), isNull);
+      expect(folderAwareImageProvider(input), isA<FolderImage>());
+      await expectLater(readFolderUrlBytes(input, null),
+          throwsA(isA<FolderImageException>()));
+    }
+  });
+
   test('non-folder URLs get a NetworkImage', () {
     final p = folderAwareImageProvider('https://example.com/a.png');
     expect(p, isA<NetworkImage>());

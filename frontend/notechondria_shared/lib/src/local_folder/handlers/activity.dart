@@ -1,22 +1,11 @@
 import '../folder_fs.dart';
 import '../folder_index.dart' show recordListOf;
 import '../folder_layout.dart';
-import '../folder_messages.dart';
 import '../router.dart';
 import 'lookup.dart';
-import 'planner_records.dart' show plannerEventPayload, readEventsFile, usableEvents;
 import 'records.dart';
 
-// The front page from the user's own data (F44) and the activity heatmap
-// (F38). The front page lists the folder's courses and notes, private ones
-// included, since only the user sees it (decision D1). `planner/heatmap.json`
-// holds per-day counts of created notes, written with each note creation
-// (`record_note_activity`, `backend/notes/services.py:99-109`); future cells
-// sum the `difficulty_weight` of `planner/events.json` by base date, as the
-// backend sums its rows (no recurrence expansion).
-
-/// `{"schema_version": 1, "days": {"YYYY-MM-DD": {"created_notes": n,
-/// "peak_words": m}}}`.
+// Compatibility for archived heatmaps. Reading or editing a note never updates them.
 const String kHeatmapDaysKey = 'days';
 
 String isoDate(DateTime d) => '${d.year.toString().padLeft(4, '0')}-'
@@ -27,40 +16,6 @@ String isoDate(DateTime d) => '${d.year.toString().padLeft(4, '0')}-'
 DateTime localDay(DateTime now) {
   final t = now.toLocal();
   return DateTime.utc(t.year, t.month, t.day);
-}
-
-/// The text of `planner/heatmap.json` after one more created note with
-/// [words] words on [day]; null when [words] is 0 (the backend records no
-/// row then), or when the file exists but is not a heatmap object: the
-/// note is still saved, the file is left as it is, and a warning is logged
-/// (202-N6, 201-N7).
-Future<String?> heatmapWithCreatedNote(
-    LocalHandlerContext ctx, DateTime day, int words) async {
-  if (words <= 0) return null;
-  final text = await readTextOrNull(ctx.fs, kPlannerHeatmapPath);
-  final decoded = text == null ? <String, Object?>{} : decodeJsonObject(text);
-  if (decoded == null ||
-      (decoded.containsKey(kHeatmapDaysKey) && decoded[kHeatmapDaysKey] is! Map)) {
-    ctx.log(LocalFolderLogLevel.warning,
-        LocalFolderMessages.heatmapNotUpdated(kPlannerHeatmapPath));
-    return null;
-  }
-  final json = decoded;
-  final days = json[kHeatmapDaysKey] is Map
-      ? Map<String, Object?>.from(json[kHeatmapDaysKey] as Map)
-      : <String, Object?>{};
-  final key = isoDate(day);
-  final old = days[key] is Map ? days[key] as Map : const {};
-  final peak = jsonInt(old['peak_words']) ?? 0;
-  days[key] = {
-    'created_notes': (jsonInt(old['created_notes']) ?? 0) + 1,
-    'peak_words': words > peak ? words : peak,
-  };
-  return encodeFolderJson({
-    ...json,
-    'schema_version': kFolderSchemaVersion,
-    kHeatmapDaysKey: days,
-  });
 }
 
 /// Per day: the past value of `build_heatmap_payload` (`services.py:112-140`).
@@ -155,23 +110,12 @@ Future<LocalResponse> _frontPage(LocalHandlerContext ctx) async {
   final recommended = [
     for (final n in notes.take(12)) indexedNoteSummary(n, lookup, profile.author),
   ];
-  final todayKey = isoDate(localDay(ctx.now()));
-  final upcoming = [
-    for (final e in usableEvents(await readEventsFile(ctx.fs)))
-      if ('${e['event_date']}'.compareTo(todayKey) >= 0 && e['is_completed'] != true)
-        plannerEventPayload(e, lookup),
-  ]..sort((a, b) {
-      final d = '${a['event_date']}'.compareTo('${b['event_date']}');
-      return d != 0 ? d : '${a['title']}'.compareTo('${b['title']}');
-    });
   return LocalResponse(200, {
     'default_course': carousel.isEmpty ? null : carousel.first,
     'carousel_courses': carousel,
     'recent_notes': recommended.take(6).toList(),
     'recommended_notes': recommended,
     'collections': carousel,
-    'heatmap': await heatmapPayload(ctx, daysBefore: 364, daysAfter: 28),
-    'upcoming_events': upcoming.take(8).toList(),
   });
 }
 

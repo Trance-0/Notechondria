@@ -347,7 +347,7 @@ String _hostOf(Object? rawApiUrl) {
 
 /// Gathers the async storage inputs (per-bucket sizes, attachment
 /// bytes, backend storage arch) and renders the shared
-/// [StorageUsageCard]. Shown at the top of the Local data subpage.
+/// [StorageUsageCard] on the Local data subpage.
 class _StorageUsageSection extends StatefulWidget {
   const _StorageUsageSection({
     required this.backendHost,
@@ -425,180 +425,83 @@ class _LocalDataPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = parent;
+    final l10n = AppLocalizations.of(context);
+    final folder = p._inFolder;
     return Scaffold(
-      appBar: AppBar(
-          title: Text(AppLocalizations.of(context).settingsLocalDataTitle)),
+      appBar: AppBar(title: Text(l10n.settingsLocalDataTitle)),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
           _FeedbackBanner(parent: p),
-          _StorageUsageSection(
-            backendHost: _hostOf(
-              p.widget.apiBaseUrl ?? p.widget.localSettings['api_base_url'],
+          if (!folder) ...[
+            LocalArchiveActions(
+              onExport: p.widget.onExportLocalData,
+              onRestore: p.widget.onRestoreFromLocalImport,
             ),
-            onProbeStorageArch: p.widget.onProbeStorageArch,
-          ),
-          const SizedBox(height: 12),
-          _SettingsGroupCard(
-            children: [
-              if (p.widget.onExportLocalData != null)
-                ListTile(
-                  leading: const Icon(Icons.file_download_outlined),
-                  title: const Text('Download local data'),
-                  subtitle: const Text(
-                    'Exports drafts, categories, settings, and logs '
-                    'as a .nchron archive.',
-                  ),
-                  trailing: const Icon(Icons.chevron_right),
-                  onTap: p.widget.onExportLocalData,
-                ),
-              if (p.widget.onExportLocalData != null &&
-                  p.widget.onRestoreFromLocalImport != null)
-                const Divider(height: 0, indent: 16, endIndent: 16),
-              if (p.widget.onRestoreFromLocalImport != null)
-                ListTile(
-                  leading: const Icon(Icons.file_upload_outlined),
-                  title: const Text('Restore from local archive'),
-                  subtitle: const Text(
-                    'Imports a previously-exported .nchron archive. '
-                    'Replaces existing local data after a confirm '
-                    'dialog.',
-                  ),
-                  trailing: const Icon(Icons.chevron_right),
-                  onTap: p.widget.onRestoreFromLocalImport,
-                ),
-            ],
-          ),
-          const SizedBox(height: 16),
-          _SettingsGroupCard(
-            children: [
-              ListTile(
-                leading: const Icon(Icons.cloud_upload_outlined),
-                title: const Text('Push local → cloud'),
-                subtitle: const Text(
-                  'Upload local drafts and categories to your cloud '
-                  'account. Requires sign-in.',
-                ),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: () => p._runMaintenanceAction(
-                  () => p.widget.onSyncLocalData(announce: false),
-                ),
+            const SizedBox(height: 12),
+            _StorageUsageSection(
+              backendHost: _hostOf(
+                p.widget.apiBaseUrl ?? p.widget.localSettings['api_base_url'],
               ),
-              const Divider(height: 0, indent: 16, endIndent: 16),
-              ListTile(
-                leading: const Icon(Icons.download_for_offline_outlined),
-                title: const Text('Pull cloud → local'),
-                subtitle: const Text(
-                  'Download notes and categories from the cloud to '
-                  'this device.',
+              onProbeStorageArch: p.widget.onProbeStorageArch,
+            ),
+          ],
+          if (p.widget.canSync) ...[
+            const SizedBox(height: 16),
+            _SettingsGroupCard(
+              children: [
+                ListTile(
+                  leading: Icon(
+                    folder
+                        ? Icons.drive_file_move_outlined
+                        : Icons.cloud_upload_outlined,
+                  ),
+                  title: Text(
+                    folder
+                        ? '${l10n.localFolderFieldBrowser} → ${l10n.localFolderFieldFolder}'
+                        : l10n.settingsPushLocalCloud,
+                  ),
+                  subtitle: Text(
+                    folder
+                        ? l10n.settingsLocalDataSummary(
+                            p.widget.localDraftCount,
+                            p.widget.localCourseCount,
+                          )
+                        : l10n.settingsPushLocalCloudSubtitle,
+                  ),
+                  onTap: () => p._runMaintenanceAction(
+                    () => p.widget.onSyncLocalData(announce: false),
+                  ),
                 ),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: () => p._runMaintenanceAction(p.widget.onPullCloudData),
-              ),
-            ],
-          ),
+                if (!folder)
+                  ListTile(
+                    leading: const Icon(Icons.download_for_offline_outlined),
+                    title: Text(l10n.settingsPullCloudLocal),
+                    subtitle: Text(l10n.settingsPullCloudLocalSubtitle),
+                    onTap: () =>
+                        p._runMaintenanceAction(p.widget.onPullCloudData),
+                  ),
+              ],
+            ),
+          ],
           const SizedBox(height: 16),
           _SettingsGroupCard(
             children: [
               ListTile(
                 leading: const Icon(Icons.restore_outlined),
-                title: Text(
-                    AppLocalizations.of(context).settingsRestoreStarterTitle),
-                subtitle: Text(AppLocalizations.of(context)
-                    .settingsRestoreStarterSubtitle),
-                trailing: const Icon(Icons.chevron_right),
+                title: Text(l10n.settingsRestoreStarterTitle),
+                subtitle: Text(l10n.settingsRestoreStarterSubtitle),
                 onTap: () => p._runMaintenanceAction(
                     p.widget.onRestoreLocalStarterTemplate),
               ),
             ],
           ),
-          const SizedBox(height: 4),
-          _SettingsCaption(
-            text:
-                AppLocalizations.of(context).settingsLegacyTemplateCaption,
-          ),
         ],
       ),
     );
   }
 }
 
-/// Subpage 5 — Developer. Houses controls that aren't appropriate for
-/// regular users — currently the admin-only `restoreTemplateCourses`
-/// remote endpoint that re-seeds three template courses on the
-/// backend. Tucked under its own page so the user-facing Local data
-/// page stays uncluttered.
-class _DeveloperSettingsPage extends StatelessWidget {
-  const _DeveloperSettingsPage({required this.parent});
-
-  final _SettingsPageState parent;
-
-  @override
-  Widget build(BuildContext context) {
-    final p = parent;
-    return Scaffold(
-      appBar: AppBar(
-          title: Text(AppLocalizations.of(context).settingsDeveloperTitle)),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          _FeedbackBanner(parent: p),
-          _SettingsGroupCard(
-            children: [
-              ListTile(
-                leading: Icon(
-                  Icons.science_outlined,
-                  color: Theme.of(context).colorScheme.tertiary,
-                ),
-                title: Text(AppLocalizations.of(context)
-                    .settingsDevRestoreTemplatesTitle),
-                subtitle: Text(AppLocalizations.of(context)
-                    .settingsDevRestoreTemplatesSubtitle),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: () =>
-                    p._runMaintenanceAction(p.widget.onRestoreTemplateCourses),
-              ),
-              if (p.widget.onImportAppleJournal != null) ...[
-                const Divider(height: 0, indent: 16, endIndent: 16),
-                ListTile(
-                  leading: const Icon(Icons.auto_stories_outlined),
-                  title: Text(AppLocalizations.of(context)
-                      .settingsDevImportJournalTitle),
-                  subtitle: Text(AppLocalizations.of(context)
-                      .settingsDevImportJournalSubtitle),
-                  trailing: const Icon(Icons.chevron_right),
-                  onTap: p.widget.onImportAppleJournal,
-                ),
-              ],
-              if (p.widget.onClearLegacyStorage != null) ...[
-                const Divider(height: 0, indent: 16, endIndent: 16),
-                ListTile(
-                  leading: const Icon(Icons.cleaning_services_outlined),
-                  title: Text(AppLocalizations.of(context)
-                      .settingsDevClearLegacyTitle),
-                  subtitle: Text(AppLocalizations.of(context)
-                      .settingsDevClearLegacySubtitle),
-                  trailing: const Icon(Icons.chevron_right),
-                  onTap: () =>
-                      p._runMaintenanceAction(p.widget.onClearLegacyStorage!),
-                ),
-              ],
-            ],
-          ),
-          const SizedBox(height: 4),
-          _SettingsCaption(
-            text: AppLocalizations.of(context).settingsDevCaption,
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-/// Subpage 4 — recycle bins. Two stacked groups: client-side recycle
-/// bin (synced local drafts moved aside after a successful cloud
-/// promotion, restorable) and the cloud recycle bin (notes the user
-/// soft-deleted).
 class _RecycleBinPage extends StatelessWidget {
   const _RecycleBinPage({required this.parent});
 
@@ -607,11 +510,12 @@ class _RecycleBinPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = parent;
-    final recoverableCount =
+    final l10n = AppLocalizations.of(context);
+    final localCount =
         p.widget.localTrashedDraftCount + p.widget.localTrashedCourseCount;
+    final count = p.widget.deletedNotes.length;
     return Scaffold(
-      appBar: AppBar(
-          title: Text(AppLocalizations.of(context).settingsRecycleBinTitle)),
+      appBar: AppBar(title: Text(l10n.settingsRecycleBinTitle)),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
@@ -621,25 +525,27 @@ class _RecycleBinPage extends StatelessWidget {
               if (p.widget.onOpenLocalRecycleBin != null)
                 ListTile(
                   leading: const Icon(Icons.restore_from_trash_outlined),
-                  title: const Text('Synced local drafts'),
-                  subtitle: Text(
-                    '$recoverableCount item(s) waiting in the local '
-                    'recycle bin.',
-                  ),
+                  title: Text(l10n.feedLocalDrafts),
+                  subtitle: Text(l10n.settingsLocalRecycleCount(localCount)),
                   trailing: const Icon(Icons.chevron_right),
                   onTap: p.widget.onOpenLocalRecycleBin,
                 ),
-              const Divider(height: 0, indent: 16, endIndent: 16),
-              ListTile(
-                leading: const Icon(Icons.delete_sweep_outlined),
-                title: const Text('Cloud recycle bin'),
-                subtitle: Text(
-                  '${p.widget.deletedNotes.length} soft-deleted note(s) '
-                  'on the server.',
+              if (p._isAuthenticated)
+                ListTile(
+                  leading: const Icon(Icons.delete_sweep_outlined),
+                  title: Text(
+                    p._inFolder
+                        ? l10n.localFolderCardTitle
+                        : l10n.settingsCloudRecycleBin,
+                  ),
+                  subtitle: Text(
+                    p._inFolder
+                        ? l10n.settingsLocalRecycleCount(count)
+                        : l10n.settingsCloudRecycleCount(count),
+                  ),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: p._openRecycleBinDialog,
                 ),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: p._openRecycleBinDialog,
-              ),
             ],
           ),
         ],
@@ -764,10 +670,8 @@ class _ApiSettingsPage extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 4),
-          const _SettingsCaption(
-            text: 'The MCP key authenticates the backend Model '
-                'Context Protocol bridge. Rotate it if you suspect '
-                'leakage.',
+          _SettingsCaption(
+            text: AppLocalizations.of(context).settingsMcpKeyCaption,
           ),
           if (p.widget.onSaveMcpSkill != null) ...[
             const SizedBox(height: 12),
@@ -783,9 +687,6 @@ class _ApiSettingsPage extends StatelessWidget {
               ),
             ),
           ],
-          const SizedBox(height: 16),
-          p.widget.githubSyncCardBuilder?.call() ??
-              const GithubSyncExperimentalCard(appId: 'editor'),
         ],
       ),
     );

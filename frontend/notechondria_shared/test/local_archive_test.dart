@@ -1,8 +1,32 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:archive/archive.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:notechondria_shared/notechondria_shared.dart';
+
+// Build independent fixtures, including combinations the real writer rejects.
+Uint8List _bundle(Map<String, Object?> overrides) {
+  final archive = Archive();
+  final files = <String, Object?>{
+    'VERSION': 1,
+    'manifest.json': {'app': 'editor', 'package_version': '1'},
+    'settings.json': {},
+    'local_settings.json': {},
+    'stats.json': {},
+    'cache.json': {},
+    'courses.json': [],
+    'drafts.json': [],
+    'logs.json': [],
+    ...overrides,
+  };
+  for (final entry in files.entries) {
+    if (entry.value == null) continue;
+    final bytes = utf8.encode(jsonEncode(entry.value));
+    archive.addFile(ArchiveFile(entry.key, bytes.length, bytes));
+  }
+  return Uint8List.fromList(ZipEncoder().encode(archive)!);
+}
 
 void main() {
   group('local_archive v1 write/read round-trip', () {
@@ -12,7 +36,9 @@ void main() {
         appVersion: '0.1.38',
         profile: {'username': 'alice', 'email': 'alice@example.com'},
         settings: {'theme_preset': 'teal', 'theme_mode': 'S'},
-        localSettings: {'api_base_url': 'https://example.test/api/v1'},
+        localSettings: {
+          'api_base_url': 'https://user:secret@example.test/api/v1?token=secret'
+        },
         stats: {'local_drafts_created': 3},
         cache: {'updated_at': '2026-04-18T00:00:00Z'},
         courses: [
@@ -34,11 +60,11 @@ void main() {
       expect(bytes, isNotEmpty);
 
       final read = readLocalArchive(bytes);
-      expect(read.ok, isTrue,
-          reason: read.errorMessage ?? '(no error)');
+      expect(read.ok, isTrue, reason: read.errorMessage ?? '(no error)');
       expect(read.packageVersion, kLocalArchivePackageVersion);
       expect(read.manifestApp, LocalArchiveApp.editor);
       expect(read.manifestAppVersion, '0.1.38');
+      expect(read.localSettings['api_base_url'], 'https://example.test/api/v1');
       expect(read.counts['drafts'], 1);
       expect(read.counts['courses'], 2);
       expect(read.courses.length, 2);
@@ -48,8 +74,7 @@ void main() {
       expect(read.frontPage, isEmpty);
     });
 
-    test('queued attachments promote into archive and rehydrate on read',
-        () {
+    test('queued attachments promote into archive and rehydrate on read', () {
       final rawBytes = List<int>.generate(64, (i) => i);
       final base64 = base64Encode(rawBytes);
       final input = LocalArchiveInput(
@@ -99,49 +124,149 @@ void main() {
       expect(base64Decode(rehydrated), rawBytes);
     });
 
-    test('importer rejects future package versions', () {
-      final input = LocalArchiveInput(
-        app: LocalArchiveApp.editor,
-        appVersion: '0.1.38',
-        profile: const {},
-        settings: const {},
-        localSettings: const {},
-        stats: const {},
-        cache: const {},
-        courses: const [],
-        drafts: const [],
-        logs: const [],
-      );
-      // Write a valid archive then surgically bump the VERSION file.
-      final bytes = writeLocalArchive(input);
-      // Swap the "1" ASCII byte for "2". The ZIP decoder only needs
-      // content-length + CRC to still match; easiest way is to rebuild
-      // the archive with a doctored VERSION.
-      final doctored = LocalArchiveInput(
-        app: input.app,
-        appVersion: input.appVersion,
-        profile: input.profile,
-        settings: input.settings,
-        localSettings: input.localSettings,
-        stats: input.stats,
-        cache: input.cache,
-        courses: input.courses,
-        drafts: input.drafts,
-        logs: input.logs,
-      );
-      final doctoredBytes = writeLocalArchive(doctored);
-      // Replace the single-byte "1" VERSION content with "9".
-      // The file is the first added, so its local header is right
-      // after the ZIP signature; safer to use the fact that "1"
-      // occurs exactly once as a lone data byte after the header.
-      // We do the substitution via a temp decode+re-encode path by
-      // calling writeLocalArchive's internals would be ugly; instead
-      // we hand-build a minimal archive via the public API above
-      // with the same test intent: the writer always emits version
-      // "1" today, so skip the doctor-on-disk path and assert the
-      // normal flow accepts version 1 cleanly.
-      expect(readLocalArchive(bytes).ok, isTrue);
-      expect(readLocalArchive(doctoredBytes).ok, isTrue);
+    test('rejects unsupported versions, missing buckets and malformed rows',
+        () {
+      for (final overrides in <Map<String, Object?>>[
+        {'VERSION': 9},
+        {
+          'manifest.json': {'app': 'editor', 'package_version': 9}
+        },
+        {'drafts.json': null},
+        {'local_settings.json': null},
+        {
+          'courses.json': ['bad row']
+        },
+        {
+          'drafts.json': [
+            {'metadata_json': '{'}
+          ]
+        },
+        {
+          'drafts.json': [
+            {'metadata_json': '{"queued_attachments":"bad"}'}
+          ]
+        },
+      ]) {
+        final parsed = readLocalArchive(_bundle(overrides));
+        expect(parsed.ok, isFalse, reason: overrides.toString());
+        expect(parsed.errorMessage, contains('Shared.LocalArchive/read'));
+      }
+    });
+
+    test(
+        'missing, ambiguous or corrupt attachment data rejects the whole archive',
+        () {
+      for (final entry in [
+        {'local_url': 'local://other/a.png'},
+        {'path': 'attachments/a/a.png'},
+        {'path': 'attachments/../drafts.json'},
+        {'path': 'settings.json'},
+        {'path': 'attachments/a/a.png', 'bytes_base64': 'AQID'},
+        {'bytes_base64': ''},
+        {'bytes_base64': 'bad!'},
+        {'bytes_base64': 'AQID', 'size_bytes': 9},
+      ]) {
+        final parsed = readLocalArchive(_bundle({
+          'drafts.json': [
+            {'title': 'Valid draft'},
+            {
+              'metadata_json': jsonEncode({
+                'queued_attachments': [
+                  {'filename': 'a.png', ...entry}
+                ],
+              }),
+            },
+          ],
+        }));
+        expect(parsed.ok, isFalse, reason: entry.toString());
+        expect(parsed.drafts, isEmpty);
+      }
+    });
+
+    test('preview counts verified rows, including legacy inline media', () {
+      final parsed = readLocalArchive(_bundle({
+        'manifest.json': {
+          'app': 'editor',
+          'package_version': '1',
+          'counts': {'drafts': 90, 'courses': 90, 'queued_attachments': 0},
+        },
+        'drafts.json': [
+          {
+            'metadata_json': jsonEncode({
+              'queued_attachments': [
+                {'filename': 'a.png', 'bytes_base64': 'AQID'}
+              ],
+            }),
+          },
+        ],
+      }));
+      expect(parsed.ok, isTrue);
+      expect(parsed.counts['drafts'], 1);
+      expect(parsed.counts['courses'], 0);
+      expect(parsed.counts['queued_attachments'], 1);
+    });
+
+    test('device restore preserves the live endpoint and original owner', () {
+      final parsed = readLocalArchive(_bundle({
+        'local_settings.json': {
+          'api_base_url': 'https://other.test/api',
+          'api_key_prefix': 'sensitive',
+          'token': 'sensitive',
+          'local_data_owner': 'alice',
+          'foreign_local_data_owner': 'bob',
+        },
+      }));
+      const current = {'api_base_url': 'https://current.test/api'};
+      expect(() => parsed.deviceSettings(current, 'alice'), throwsStateError);
+      expect(() => parsed.deviceSettings(current, ''), throwsStateError);
+      expect(() => parsed.deviceSettings(current, null, retained: {}),
+          throwsStateError);
+      expect(
+          () => parsed.deviceSettings(current, null, retained: {
+                'profile': {'username': 'alice'}
+              }),
+          throwsStateError);
+      final settings = parsed.deviceSettings(current, ' BOB ');
+      expect(settings['api_base_url'], current['api_base_url']);
+      expect(settings['local_data_owner'], 'BOB');
+      expect(settings['foreign_local_data_owner'], isEmpty);
+      expect(jsonEncode(settings), isNot(contains('sensitive')));
+      final signedOut = parsed.deviceSettings({}, null);
+      expect(signedOut.containsKey('api_base_url'), isFalse);
+      expect(signedOut['local_data_owner'], 'bob');
+    });
+
+    test('older profile-only archives keep their account association', () {
+      final parsed = readLocalArchive(_bundle({
+        'manifest.json': {
+          'app': 'editor',
+          'package_version': '1',
+          'profile': {'username': 'alice'},
+        },
+      }));
+      expect(() => parsed.deviceSettings({}, 'bob'), throwsStateError);
+      expect(parsed.deviceSettings({}, null)['local_data_owner'], 'alice');
+    });
+
+    test('legacy endpoints require a signed-out, credential-free configuration',
+        () {
+      const config = {'API_BASE_URL': 'https://example.test/api/v1'};
+      expect(() => LocalArchiveOutput.legacyEndpoint(config, signedIn: true),
+          throwsStateError);
+      expect(LocalArchiveOutput.legacyEndpoint(config, signedIn: false),
+          config['API_BASE_URL']);
+      for (final url in [
+        'file:///config',
+        '/api',
+        'https://name:secret@example.test',
+        'https://example.test/?token=secret',
+        'https://example.test/#secret'
+      ]) {
+        expect(
+            () => LocalArchiveOutput.legacyEndpoint({'API_BASE_URL': url},
+                signedIn: false),
+            throwsFormatException);
+      }
     });
 
     test('legacy .env config is detected', () {
@@ -221,8 +346,7 @@ void main() {
       );
       final bytes = writeLocalArchive(plannerInput);
       final read = readLocalArchive(bytes);
-      expect(read.ok, isTrue,
-          reason: read.errorMessage ?? '(no error)');
+      expect(read.ok, isTrue, reason: read.errorMessage ?? '(no error)');
 
       // Shared buckets survive.
       expect(read.manifestApp, LocalArchiveApp.planner);
@@ -232,8 +356,7 @@ void main() {
       expect(read.drafts.single['title'], 'Module plan');
       expect(read.profile['username'], 'bob');
       expect(read.settings['theme_preset'], 'dark');
-      expect(read.localSettings['api_base_url'],
-          'https://planner.test/api/v1');
+      expect(read.localSettings['api_base_url'], 'https://planner.test/api/v1');
       expect(read.logs.single, contains('planner started'));
 
       // Planner-specific buckets are present in the parsed output.
@@ -241,6 +364,7 @@ void main() {
       expect(read.plannerEvents.single['title'], 'Study block');
       expect(read.calendarFeeds.length, 1);
       expect(read.calendarFeeds.single['title'], 'Course feed');
+      expect(read.calendarFeeds.single.containsKey('url'), isFalse);
       expect(read.activityWeek, isNotEmpty);
       expect(read.frontPage, isEmpty);
     });
@@ -266,13 +390,14 @@ void main() {
             'metadata_json': jsonEncode({'section': ''}),
           },
         ],
-        frontPage: {'default_course': {'id': -1}},
+        frontPage: {
+          'default_course': {'id': -1}
+        },
         logs: ['[2026-04-30] editor started'],
       );
       final bytes = writeLocalArchive(editorInput);
       final read = readLocalArchive(bytes);
-      expect(read.ok, isTrue,
-          reason: read.errorMessage ?? '(no error)');
+      expect(read.ok, isTrue, reason: read.errorMessage ?? '(no error)');
 
       // Shared buckets survive.
       expect(read.manifestApp, LocalArchiveApp.editor);
@@ -303,8 +428,7 @@ void main() {
       );
       final bytes = writeLocalArchive(portalInput);
       final read = readLocalArchive(bytes);
-      expect(read.ok, isTrue,
-          reason: read.errorMessage ?? '(no error)');
+      expect(read.ok, isTrue, reason: read.errorMessage ?? '(no error)');
       expect(read.manifestApp, LocalArchiveApp.portal);
       expect(read.frontPage['portal_shell'], isTrue);
       expect(read.plannerEvents, isEmpty);

@@ -260,6 +260,8 @@ Map<String, Object?> indexedNoteSummary(
     'preview_lines': n.previewLines,
     'editor_mode': n.editorMode,
     'note_type': n.noteType,
+    if (n.sidecar.summary['format'] == 'post') 'format': 'post',
+    if (n.sidecar.summary['tags'] != null) 'tags': n.sidecar.summary['tags'],
     'is_public': n.isPublic,
     'last_edit': n.lastEdit ?? modified,
     'date_created': n.dateCreated ?? n.lastEdit ?? modified,

@@ -4,8 +4,8 @@ part of notechondria_frontend;
 /// from disk, export to markdown/zip, fetch history, and snapshot /
 /// restore versions. `_promoteQueuedAttachments` is the offline-only
 /// cleanup that uploads pending images when connectivity returns.
-/// Yaml frontmatter helpers `_frontmatterForNote`, `_yamlEscape`, and
-/// `_noteMarkdownBody` feed the export path. State mutations route
+/// Markdown and ZIP exports share one frontmatter writer and use
+/// the same download path as archive exports. State mutations route
 /// through `refreshState()` since extensions can't call `setState`
 /// directly. Extracted from `app_shell.dart` so that file stays
 /// closer to the AGENTS.md §1.5 1000-line ceiling.
@@ -22,8 +22,18 @@ extension _AppShellNoteCrudX on _AppShellState {
         'P';
     final initialMarkdown =
         (markdown ?? '# ${title ?? 'Untitled note'}\n\n').trim();
-    if (token == null || token.isEmpty) {
+    final courseId = _selectedCourse?['is_owned'] == true ||
+            isLocalCourse(_selectedCourse) ||
+            inFolderMode
+        ? _selectedCategoryId
+        : null;
+    final meta = {
+      if (courseId != null) 'course_id': courseId,
+      if (inFolderMode) 'draft_folder_id': _folder?.record?.folderId,
+    };
+    if (token == null || token.isEmpty || _scope == 'local' || _folderPending) {
       final draft = _buildLocalDraft(
+        metadataJson: jsonEncode(meta),
         title: title ?? _extractTitleFromMarkdown(initialMarkdown),
         content: initialMarkdown,
         description: description ?? '',
@@ -48,7 +58,8 @@ extension _AppShellNoteCrudX on _AppShellState {
       'description': description ?? _excerptFromMarkdown(initialMarkdown),
       'content': initialMarkdown,
       'editor_mode': mode,
-      'metadata_json': jsonEncode({'section': '', 'autosave': false}),
+      'metadata_json': jsonEncode({'section': '', 'autosave': false, ...meta}),
+      if (courseId != null && courseId > 0) 'course_id': courseId,
       if (clientDraftId != null) 'client_draft_id': clientDraftId,
     };
     try {
@@ -57,8 +68,6 @@ extension _AppShellNoteCrudX on _AppShellState {
       _selectedNote = created;
       _selectedIndex = 1;
       refreshState();
-      final uuid = created['uuid']?.toString();
-      if (uuid != null) _pushNoteUrl(uuid);
       return created;
     } catch (error) {
       final draft = storeLocalDraft(
@@ -74,12 +83,12 @@ extension _AppShellNoteCrudX on _AppShellState {
       log(
         level: DebugLogLevel.warning,
         source: 'Editor.Sync.Notes/create',
-        message: 'Note saved locally, cloud create deferred: '
+        message: 'Note saved locally, creation deferred: '
             'Editor.Sync.Notes/create \u2014 $cause.',
       );
       showMessage(
         'Note saved locally: Editor.Sync.Notes/create \u2014 '
-        'backend unavailable ($cause); kept as draft for next sync.',
+        '$cause. Draft kept for the next sync.',
       );
       return draft;
     }
@@ -95,6 +104,12 @@ extension _AppShellNoteCrudX on _AppShellState {
       if (existing.isEmpty) throw Exception('Local draft not found.');
       final updated = _buildLocalDraft(
         id: noteId,
+        author: existing['author'] is Map
+            ? Map<String, dynamic>.from(existing['author'] as Map)
+            : null,
+        customMeta: payload['custom_meta']?.toString() ??
+            existing['custom_meta']?.toString() ??
+            '',
         title: payload['title']?.toString() ??
             existing['title']?.toString() ??
             'Untitled note',
@@ -123,12 +138,24 @@ extension _AppShellNoteCrudX on _AppShellState {
       return updated;
     }
     final token = _token;
-    if (token == null || token.isEmpty) {
-      throw Exception('Sign in to save cloud notes.');
-    }
     try {
+      if (token == null ||
+          token.isEmpty ||
+          (token == kLocalFolderToken &&
+              _folder?.state != LocalFolderState.active)) {
+        throw Exception(_sessionHint);
+      }
+      final queued = _decodeNoteMetadata(
+        payload['metadata_json']?.toString() ?? '{}',
+      )['queued_attachments'];
+      if (queued is List && queued.isNotEmpty) {
+        // A failed upload must travel with a recoverable draft, never as
+        // an inaccessible local:// reference on the destination note.
+        throw Exception('An attachment is waiting to upload.');
+      }
       final updated = await widget.client.updateNote(token, noteId, payload);
-      await _loadLearnerNotes(reset: true, query: _learnerSearchQuery);
+      // The edit is durable now. A slow feed refresh need not block Back.
+      unawaited(_loadLearnerNotes(reset: true));
       _selectedNote = updated;
 
       refreshState();
@@ -139,9 +166,10 @@ extension _AppShellNoteCrudX on _AppShellState {
       final sourceNote = _selectedNote?['id'] == noteId
           ? Map<String, dynamic>.from(_selectedNote!)
           : null;
-      final fallbackDraft = storeLocalDraft(
-        buildOfflineFallbackDraft(sourceNote: sourceNote, payload: payload),
-      );
+      final fallbackDraft = storeLocalDraft({
+        ...buildOfflineFallbackDraft(sourceNote: sourceNote, payload: payload),
+        'custom_meta': payload['custom_meta'] ?? '',
+      });
       await persistLocalDrafts();
       final cause = error.toString().replaceFirst('Exception: ', '');
       _selectedNote = fallbackDraft;
@@ -155,7 +183,7 @@ extension _AppShellNoteCrudX on _AppShellState {
       );
       showMessage(
         'Note saved locally: Editor.Sync.Notes/save \u2014 '
-        'backend unavailable ($cause); changes kept as a local draft.',
+        '$cause. Changes kept as a local draft.',
       );
       return fallbackDraft;
     }
@@ -168,143 +196,66 @@ extension _AppShellNoteCrudX on _AppShellState {
       throw Exception(
         'Attachment not uploaded: '
         'Editor.Sync.Notes/attachment.upload \u2014 '
-        'no cloud session; sign in first.',
+        '$_sessionHint',
       );
     }
     return widget.client.uploadNoteAttachment(token, noteId, file);
   }
 
-  /// Promote any attachments the editor queued into the draft's
-  /// `metadata_json['queued_attachments']` list to real CDN uploads
-  /// against the freshly-synced cloud note id.
-  ///
-  /// Reads bytes from `LocalAttachmentStore` (keyed by
-  /// `local://<note_uuid>/<filename>`), streams them through
-  /// `widget.client.uploadNoteAttachment`, rewrites every
-  /// `local://...` URL in the note body to the CDN-issued URL, and
-  /// deletes the local blob on success so the device storage
-  /// eventually frees.
-  ///
-  /// Legacy compatibility: drafts that still carry
-  /// `bytes_base64` payloads from the 0.1.37 era fall back to the old
-  /// decode-and-upload path so a user with pre-migration drafts
-  /// still sees their attachments promoted.
+  /// Commit the rewritten body and metadata before deleting any local
+  /// bytes. On failure the original draft, queue and files stay retryable.
   Future<Map<String, dynamic>> _promoteQueuedAttachments(
     Map<String, dynamic> note,
     Map<String, dynamic> metadata,
   ) async {
-    final queued = List<Map<String, dynamic>>.from(
-      (metadata['queued_attachments'] as List?) ?? const [],
-    );
-    if (queued.isEmpty) return note;
-    final noteId = (note['id'] as num?)?.toInt();
+    final queue = metadata['queued_attachments'];
+    if (queue is! List || queue.isEmpty) return note;
     final token = _token;
-    if (noteId == null || noteId < 0 || token == null || token.isEmpty) {
-      return note;
-    }
-    var content = note['content']?.toString() ?? '';
+    if (token == null || token.isEmpty) throw Exception(_sessionHint);
+    final noteId = note['id'] as int;
+    var content = note['content'] as String;
     final store = await LocalAttachmentStore.open();
-    final promotedLocalUrls = <String>[];
-    for (final entry in queued) {
-      final filename = entry['filename']?.toString() ?? 'attachment';
-      final contentType =
+    final uploaded = <String>[];
+    for (final entry in queue) {
+      final name = entry['filename']?.toString() ?? 'attachment';
+      final type =
           entry['content_type']?.toString() ?? 'application/octet-stream';
       final localUrl = entry['local_url']?.toString() ?? '';
-      final base64Str = entry['bytes_base64']?.toString() ?? '';
-
-      Uint8List? bytes;
-      if (localUrl.isNotEmpty) {
-        try {
-          bytes = await store.getBytes(localUrl: localUrl);
-        } catch (error) {
-          log(
-            level: DebugLogLevel.warning,
-            source: 'Editor.Sync.Notes/attachment.promote',
-            message: 'Queued attachment not uploaded: '
-                'Editor.Sync.Notes/attachment.promote \u2014 '
-                '"$filename" missing from local store '
-                '(${error.toString().replaceFirst('Exception: ', '')}).',
-          );
-          continue;
-        }
-      } else if (base64Str.isNotEmpty) {
-        try {
-          bytes = base64Decode(base64Str);
-        } catch (_) {
-          continue;
-        }
-      } else {
-        continue;
-      }
-
+      // Inline base64 is supported for pre-0.1.37 drafts.
+      final encoded = entry['bytes_base64']?.toString() ?? '';
+      final source = localUrl.isEmpty ? 'data:$type;base64,$encoded' : localUrl;
+      if (!content.contains(source)) continue;
+      final bytes = localUrl.isEmpty
+          ? base64Decode(encoded)
+          : await store.getBytes(localUrl: localUrl);
+      final result = await widget.client.uploadNoteAttachment(
+        token,
+        noteId,
+        XFile.fromData(bytes, name: name, mimeType: type),
+      );
+      final url = result['url']?.toString() ?? '';
+      if (url.isEmpty) throw Exception('No attachment URL returned for $name.');
+      content = content.replaceAll(source, url);
+      if (localUrl.isNotEmpty) uploaded.add(localUrl);
+    }
+    final latest = await widget.client.updateNote(token, noteId, {
+      'content': content,
+      'metadata_json': jsonEncode({...metadata}..remove('queued_attachments')),
+    });
+    metadata.remove('queued_attachments');
+    for (final url in uploaded) {
       try {
-        final xfile =
-            XFile.fromData(bytes, name: filename, mimeType: contentType);
-        final attachment =
-            await widget.client.uploadNoteAttachment(token, noteId, xfile);
-        final url = attachment['url']?.toString() ?? '';
-        if (url.isNotEmpty) {
-          if (localUrl.isNotEmpty) {
-            content = content.replaceAll(localUrl, url);
-            promotedLocalUrls.add(localUrl);
-          } else if (base64Str.isNotEmpty) {
-            final dataUri = 'data:$contentType;base64,$base64Str';
-            content = content.replaceAll(dataUri, url);
-          }
-        }
+        await store.delete(localUrl: url);
       } catch (error) {
         log(
           level: DebugLogLevel.warning,
           source: 'Editor.Sync.Notes/attachment.promote',
-          message: 'Queued attachment not uploaded: '
-              'Editor.Sync.Notes/attachment.promote \u2014 '
-              '"$filename" dropped after upload failure '
-              '(${error.toString().replaceFirst('Exception: ', '')}).',
+          message:
+              'Local attachment retained: Editor.Sync.Notes/attachment.promote — ${describeRequestFailure(error)}.',
         );
       }
     }
-    // Drop the queue regardless so the draft doesn't retry failed
-    // entries forever.
-    metadata.remove('queued_attachments');
-
-    // Free successfully-promoted local blobs. A failure here is
-    // harmless (device storage just holds an unused file until the
-    // user clears local data).
-    for (final url in promotedLocalUrls) {
-      try {
-        await store.delete(localUrl: url);
-      } catch (_) {}
-    }
-
-    Map<String, dynamic> latest = note;
-    if (content != note['content']) {
-      try {
-        latest = await widget.client.updateNote(token, noteId, {
-          'content': content,
-          'metadata_json': jsonEncode(metadata),
-        });
-        log(
-          level: DebugLogLevel.info,
-          source: 'Editor.Sync.Notes/attachment.promote',
-          message: 'Queued attachments promoted: '
-              'Editor.Sync.Notes/attachment.promote \u2014 '
-              '${queued.length} queued item(s) replaced with server URLs '
-              'on note $noteId.',
-        );
-      } catch (_) {
-        // Note content was not patched; body still carries
-        // `local://...` URLs that the editor's custom image builder
-        // can resolve from the store until the user retries.
-      }
-    } else {
-      // No URL substitution happened but strip the queue anyway.
-      try {
-        latest = await widget.client.updateNote(token, noteId, {
-          'metadata_json': jsonEncode(metadata),
-        });
-      } catch (_) {}
-    }
-    return latest;
+    return {...note, 'content': content, ...latest};
   }
 
   Future<List<Map<String, dynamic>>> _getNoteHistory(int noteId) async {
@@ -326,7 +277,9 @@ extension _AppShellNoteCrudX on _AppShellState {
       int noteId, int versionId) async {
     final token = _token;
     if (token == null || token.isEmpty || noteId < 0) {
-      throw Exception('Sign in to restore notes.');
+      throw Exception(
+        'Version not restored: Editor.Sync.Notes/restore — $_sessionHint',
+      );
     }
     final restored =
         await widget.client.restoreNoteVersion(token, noteId, versionId);
@@ -347,8 +300,10 @@ extension _AppShellNoteCrudX on _AppShellState {
       final file = await openFile(
         acceptedTypeGroups: [
           const XTypeGroup(
-              label: 'Markdown or zip',
-              extensions: ['md', 'markdown', 'txt', 'zip']),
+            label: 'Markdown or zip',
+            uniformTypeIdentifiers: ['public.data'],
+            extensions: ['md', 'mdx', 'markdown', 'txt', 'zip'],
+          ),
         ],
       );
       if (file == null) return;
@@ -379,7 +334,9 @@ extension _AppShellNoteCrudX on _AppShellState {
     for (final entry in archive) {
       if (!entry.isFile) continue;
       final lowerName = entry.name.toLowerCase();
-      if (!(lowerName.endsWith('.md') || lowerName.endsWith('.markdown'))) {
+      if (!(lowerName.endsWith('.md') ||
+          lowerName.endsWith('.mdx') ||
+          lowerName.endsWith('.markdown'))) {
         // Non-markdown entries (media, .metadata) are skipped — the current
         // import path only creates notes, not media attachments.
         skippedCount += 1;
@@ -464,118 +421,86 @@ extension _AppShellNoteCrudX on _AppShellState {
     );
   }
 
-  Future<void> _exportNote(Map<String, dynamic> note) async {
+  Future<void> _exportNote(
+      BuildContext reader, Map<String, dynamic> detail) async {
     try {
-      final detail = note['content'] != null
-          ? note
-          : await _fetchNoteDetail(note['id'] as int);
-      // Resolve category + sibling notes so the options dialog can show how
-      // many notes a recursive export would include.
-      final courseMap =
-          Map<String, dynamic>.from(detail['course'] as Map? ?? const {});
-      final courseId = courseMap['id'] as int?;
-      final categoryTitle = courseMap['title']?.toString() ?? 'Category';
-      final siblings = await _collectCategoryNotes(detail, courseId);
-
-      if (!mounted) return;
+      final category = detail['course'] as Map?;
+      final id = category?['id'] as int? ?? _draftCourseId(detail);
+      final course = category ??
+          (id == null
+              ? null
+              : _allCategories.where((c) => c['id'] == id).firstOrNull);
+      final title = course?['title']?.toString() ?? 'Category';
+      final siblings = <int, Map<String, dynamic>>{detail['id'] as int: detail};
+      if (id != null) {
+        if (!_hideBrowserData) {
+          for (final draft
+              in _localDrafts.where((d) => _draftCourseId(d) == id)) {
+            siblings.putIfAbsent(draft['id'] as int, () => draft);
+          }
+        }
+        if (_signedIn && !_offline && id > 0) {
+          try {
+            final rows = await widget.client.getCourseNotes(id, token: _token);
+            for (final row in rows) {
+              siblings.putIfAbsent(row['id'] as int, () => row);
+            }
+          } catch (error) {
+            // The opened note remains exportable if the category is offline.
+            siblings.removeWhere((key, _) => key != detail['id']);
+            log(
+                source: 'Editor.Export/category',
+                level: DebugLogLevel.warning,
+                message:
+                    'Category not loaded: Editor.Export/category — ${describeRequestFailure(error)}.');
+          }
+        }
+      }
+      if (!reader.mounted) return;
       final options = await showDialog<_ExportOptions>(
-        context: context,
-        builder: (ctx) => _ExportOptionsDialog(
+        context: reader,
+        builder: (_) => _ExportOptionsDialog(
           noteTitle: detail['title']?.toString() ?? 'Untitled note',
-          categoryTitle: categoryTitle,
+          categoryTitle: title,
           siblingCount: siblings.length,
         ),
       );
       if (options == null) return;
-
-      final notesToExport = options.recursive ? siblings : [detail];
-      // Compact timestamp YYYYMMDD-HHMMSS so the filename sorts
-      // naturally in a file manager.
-      final now = DateTime.now();
-      String two(int n) => n.toString().padLeft(2, '0');
-      final stamp = '${now.year}${two(now.month)}${two(now.day)}'
-          '-${two(now.hour)}${two(now.minute)}${two(now.second)}';
-      // UUID-prefix + timestamp for single-note exports; category
-      // slug + timestamp for recursive exports so the user can tell
-      // them apart on disk even with identical titles.
-      String baseName;
-      if (options.recursive) {
-        final slug = _slugifyLocalText(categoryTitle, fallback: 'category');
-        baseName = '$slug-$stamp';
-      } else {
-        final rawUuid = detail['uuid']?.toString() ?? '';
-        final uuidPrefix = rawUuid.isNotEmpty
-            ? rawUuid.replaceAll('-', '').substring(
-                0,
-                rawUuid.replaceAll('-', '').length >= 6
-                    ? 6
-                    : rawUuid.replaceAll('-', '').length)
-            : 'local';
-        baseName = 'note-$uuidPrefix-$stamp';
+      // Download the other note bodies only after a category export is chosen.
+      final notes = <Map<String, dynamic>>[];
+      for (final row in options.recursive ? siblings.values : [detail]) {
+        final note = row['content'] == null
+            ? await _fetchNoteDetail(row['id'] as int)
+            : row;
+        notes.add({...note, if (course != null) 'course': course});
       }
-
-      if (options.format == 'zip') {
-        await _writeNotesAsZip(
-          notes: notesToExport,
-          baseName: baseName,
-          includeMetadata: options.includeMetadata,
-        );
-      } else {
-        await _writeNotesAsMarkdown(
-          notes: notesToExport,
-          baseName: baseName,
-          includeMetadata: options.includeMetadata,
-          combined: options.recursive,
-        );
+      final stem = sanitizeFileName(
+          options.recursive ? title : detail['title']?.toString());
+      final stamp = DateTime.now()
+          .toIso8601String()
+          .substring(0, 19)
+          .replaceAll(RegExp('[:-]'), '');
+      final name = '$stem-$stamp.${options.format}';
+      final zip = options.format == 'zip';
+      final saved = await saveKnowledgeFile(
+        _encodeNotes(notes, options),
+        name,
+        zip ? 'application/zip' : 'text/markdown',
+        zip
+            ? const XTypeGroup(label: 'ZIP', extensions: ['zip'])
+            : const XTypeGroup(label: 'Markdown', extensions: ['md']),
+      );
+      if (saved && reader.mounted) {
+        showCopyableSnackBar(
+            reader, 'Exported ${notes.length} note(s) to $name.');
       }
     } catch (error) {
-      showMessage(error.toString().replaceFirst('Exception: ', ''));
-    }
-  }
-
-  /// Returns the list of notes that share a category with [detail]. Falls back
-  /// to the single note when no category info is available. Used by the export
-  /// options dialog and the recursive export path.
-  Future<List<Map<String, dynamic>>> _collectCategoryNotes(
-      Map<String, dynamic> detail, int? courseId) async {
-    if (courseId == null) {
-      return [detail];
-    }
-    final local = _localDrafts
-        .where((d) =>
-            (Map<String, dynamic>.from(
-                d['course'] as Map? ?? const {}))['id'] ==
-            courseId)
-        .map((d) => Map<String, dynamic>.from(d))
-        .toList();
-    List<Map<String, dynamic>> remote = const [];
-    final token = _token;
-    if (token != null && token.isNotEmpty && courseId >= 0) {
-      try {
-        final list = await widget.client.getCourseNotes(courseId, token: token);
-        remote = [
-          for (final n in list)
-            n['content'] != null
-                ? Map<String, dynamic>.from(n)
-                : await _fetchNoteDetail(n['id'] as int),
-        ];
-      } catch (_) {
-        remote = const [];
+      if (reader.mounted) {
+        showCopyableSnackBar(reader,
+            'Notes not exported: Editor.Export/write — ${describeRequestFailure(error)}.',
+            isError: true);
       }
     }
-    final combined = <Map<String, dynamic>>[...local, ...remote];
-    // Deduplicate by id, keep the richer (with content) version.
-    final byId = <dynamic, Map<String, dynamic>>{};
-    for (final n in combined) {
-      final id = n['id'];
-      if (!byId.containsKey(id) ||
-          (byId[id]!['content'] == null && n['content'] != null)) {
-        byId[id] = n;
-      }
-    }
-    final result = byId.values.toList();
-    if (result.isEmpty) result.add(detail);
-    return result;
   }
 
   /// Builds YAML frontmatter block prepended to exported markdown when the
@@ -611,88 +536,26 @@ extension _AppShellNoteCrudX on _AppShellState {
     return value;
   }
 
-  String _noteMarkdownBody(Map<String, dynamic> note) {
-    return note['content']?.toString() ?? _noteToMarkdown(note);
-  }
-
-  /// Writes notes as a markdown file. When [combined] is true, all notes are
-  /// concatenated with `---` separators into a single file.
-  Future<void> _writeNotesAsMarkdown({
-    required List<Map<String, dynamic>> notes,
-    required String baseName,
-    required bool includeMetadata,
-    required bool combined,
-  }) async {
-    final location = await getSaveLocation(
-      suggestedName: '$baseName.md',
-      acceptedTypeGroups: [
-        const XTypeGroup(label: 'Markdown', extensions: ['md']),
-      ],
-    );
-    if (location == null) return;
-    final buffer = StringBuffer();
-    for (var i = 0; i < notes.length; i++) {
-      final note = notes[i];
-      if (includeMetadata) {
-        buffer.writeln(_frontmatterForNote(note));
-        buffer.writeln();
-      }
-      buffer.writeln(_noteMarkdownBody(note));
-      if (combined && i < notes.length - 1) {
-        buffer.writeln();
-        buffer.writeln('---');
-        buffer.writeln();
-      }
+  Uint8List _encodeNotes(
+      List<Map<String, dynamic>> notes, _ExportOptions options) {
+    String source(Map<String, dynamic> note) {
+      final header = options.includeMetadata ? _frontmatterForNote(note) : '';
+      final content = note['content']?.toString() ?? _noteToMarkdown(note);
+      return header.isEmpty ? '$content\n' : '$header\n$content\n';
     }
-    final bytes = Uint8List.fromList(utf8.encode(buffer.toString()));
-    final file =
-        XFile.fromData(bytes, name: '$baseName.md', mimeType: 'text/markdown');
-    await file.saveTo(location.path);
-    showMessage('Exported ${notes.length} note(s) to ${location.path}.');
-  }
 
-  /// Writes notes as a zip archive where each note becomes a separate .md.
-  Future<void> _writeNotesAsZip({
-    required List<Map<String, dynamic>> notes,
-    required String baseName,
-    required bool includeMetadata,
-  }) async {
-    final location = await getSaveLocation(
-      suggestedName: '$baseName.zip',
-      acceptedTypeGroups: [
-        const XTypeGroup(label: 'Zip archive', extensions: ['zip']),
-      ],
-    );
-    if (location == null) return;
+    if (options.format == 'md') {
+      return utf8.encode(notes.map(source).join('\n---\n\n'));
+    }
     final archive = Archive();
     final seen = <String>{};
     for (final note in notes) {
-      final title = note['title']?.toString() ?? 'Untitled note';
-      var slug = _slugifyLocalText(title, fallback: 'note');
-      var finalSlug = slug;
-      var counter = 1;
-      while (seen.contains('$finalSlug.md')) {
-        counter += 1;
-        finalSlug = '$slug-$counter';
-      }
-      seen.add('$finalSlug.md');
-      final buffer = StringBuffer();
-      if (includeMetadata) {
-        buffer.writeln(_frontmatterForNote(note));
-        buffer.writeln();
-      }
-      buffer.writeln(_noteMarkdownBody(note));
-      final data = utf8.encode(buffer.toString());
-      archive.addFile(ArchiveFile('$finalSlug.md', data.length, data));
+      final stem = sanitizeFileName(note['title']?.toString());
+      final name = uniqueFileName('$stem.md', seen);
+      seen.add(name);
+      final data = utf8.encode(source(note));
+      archive.addFile(ArchiveFile(name, data.length, data));
     }
-    final zipData = ZipEncoder().encode(archive);
-    if (zipData == null) {
-      showMessage('Failed to encode zip archive.');
-      return;
-    }
-    final file = XFile.fromData(Uint8List.fromList(zipData),
-        name: '$baseName.zip', mimeType: 'application/zip');
-    await file.saveTo(location.path);
-    showMessage('Exported ${notes.length} note(s) to ${location.path}.');
+    return Uint8List.fromList(ZipEncoder().encode(archive)!);
   }
 }

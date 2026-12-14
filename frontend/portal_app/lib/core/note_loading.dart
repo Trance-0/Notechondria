@@ -2,100 +2,13 @@ part of notechondria_frontend;
 
 /// Note/course loading + front page refresh.
 extension _AppShellNoteLoadingX on _AppShellState {
-  Future<void> _refreshFrontPageData() async {
-    try {
-      final frontPage = await widget.client.getFrontPage(token: _token);
-      List<Map<String, dynamic>> plannerEvents = _plannerEvents;
-      if (_token != null && _token!.isNotEmpty) {
-        plannerEvents = await widget.client.getPlannerEvents(_token!);
-      }
-      _frontPage = frontPage;
-      _plannerEvents = plannerEvents;
-      refreshState();
-      await _persistLocalCache();
-      log(
-        level: DebugLogLevel.debug,
-        source: 'Portal.Sync.FrontPage/pull',
-        message: 'Front page refreshed: '
-            'Portal.Sync.FrontPage/pull \u2014 '
-            'carousel + planner events re-pulled from server.',
-      );
-    } catch (error) {
-      final cause = error.toString().replaceFirst('Exception: ', '');
-      _errorMessage = cause;
-      refreshState();
-      log(
-        level: DebugLogLevel.error,
-        source: 'Portal.Sync.FrontPage/pull',
-        message: 'Front page not refreshed: '
-            'Portal.Sync.FrontPage/pull \u2014 $cause.',
-      );
-    }
-  }
-
-  /// Applies a learner-feed filter change (scope / sort / window) and
-  /// reloads the public-notes section from the first page.
-  Future<void> _setLearnerFilters({
-    String? scope,
-    String? sort,
-    String? window,
-  }) async {
-    _learnerScope = scope ?? _learnerScope;
-    _learnerSort = sort ?? _learnerSort;
-    _learnerWindow = window ?? _learnerWindow;
-    refreshState();
-    await _loadLearnerNotes(reset: true);
-  }
-
-  Future<void> _loadLearnerNotes({bool reset = false, String? query}) async {
-    if (_isLoadingMoreNotes) {
-      return;
-    }
-    final signedIn = _token != null && _token!.isNotEmpty;
-    final effectiveQuery = query ?? _learnerSearchQuery;
-    final nextOffset = reset ? 0 : _learnerNotesOffset;
-    _isLoadingMoreNotes = true;
-    if (reset) {
-      _learnerSearchQuery = effectiveQuery;
-    }
-    refreshState();
-    try {
-      // Signed-out visitors get the public feed (the backend forces
-      // is_public for anonymous requests regardless of scope), so the
-      // public note section is never empty for guests.
-      final page = await widget.client.listNotes(
-        token: _token,
-        query: effectiveQuery,
-        offset: nextOffset,
-        limit: 20,
-        scope: signedIn ? _learnerScope : 'public',
-        sort: _learnerSort,
-        window: _learnerWindow,
-      );
-      final rows = (page['results'] as List<dynamic>? ?? const [])
-          .map((item) => Map<String, dynamic>.from(item as Map))
-          .toList();
-      _learnerNotes = reset ? rows : [..._learnerNotes, ...rows];
-      _hasMoreLearnerNotes = page['has_more'] == true;
-      _learnerNotesOffset = (reset ? 0 : _learnerNotesOffset) + rows.length;
-      _isLoadingMoreNotes = false;
-      refreshState();
-    } catch (error) {
-      _isLoadingMoreNotes = false;
-      _errorMessage = error.toString().replaceFirst('Exception: ', '');
-      refreshState();
-      final cause = error.toString().replaceFirst('Exception: ', '');
-      log(
-        level: DebugLogLevel.error,
-        source: 'Portal.Sync.Notes/list',
-        message: 'Notes list load failed: '
-            'Portal.Sync.Notes/list \u2014 $cause.',
-      );
-    }
-  }
-
   Future<void> _selectCourse(Map<String, dynamic> course) async {
+    final request = ++_courseGeneration;
     _selectedCourse = course;
+    _courseOpen = true;
+    _courseNotesLoading = false;
+    _courseNotesLoadingMore = false;
+    _courseNotesHasMore = false;
     _isLoading = true;
     refreshState();
     if (isLocalCourse(course)) {
@@ -115,10 +28,6 @@ extension _AppShellNoteLoadingX on _AppShellState {
     }
     try {
       final courseId = course['id'] as int;
-      // 0.1.185 fast path: only the FIRST notes page (and the open-course
-      // subscription stamp, in parallel) block the render. The previous
-      // flow chained openCourse → FULL course-list refresh → the entire
-      // unpaged note set (~16 s on a 193-note imported course).
       _courseNotesLoading = true;
       _courseNotes = const [];
       _courseNotesHasMore = false;
@@ -126,21 +35,14 @@ extension _AppShellNoteLoadingX on _AppShellState {
       _selectedNote = null;
       _selectedIndex = 2;
       refreshState();
-      final openFuture =
-          ((_token?.isNotEmpty ?? false) && course['is_subscribed'] == true)
-              ? widget.client.openCourse(_token!, courseId)
-              : Future.value(Map<String, dynamic>.from(course));
-      final results = await Future.wait<dynamic>([
-        openFuture,
-        widget.client.getCourseNotesPage(courseId,
-            token: _token, limit: 10, offset: 0),
-      ]);
-      final effectiveCourse = Map<String, dynamic>.from(results[0] as Map);
-      final page = Map<String, dynamic>.from(results[1] as Map);
-      final rows = (page['results'] as List<dynamic>? ?? const [])
-          .map((item) => Map<String, dynamic>.from(item as Map))
-          .toList();
-      _selectedCourse = decorateRemoteCourse(effectiveCourse);
+      final page = await widget.client.getCourseNotesPage(
+        courseId,
+        token: _token,
+        limit: 24,
+        offset: 0,
+      );
+      if (!mounted || request != _courseGeneration) return;
+      final rows = _noteRows(page['results']);
       _courseNotes = rows;
       _courseNotesHasMore = page['has_more'] == true;
       _courseNotesOffset = rows.length;
@@ -148,23 +50,20 @@ extension _AppShellNoteLoadingX on _AppShellState {
       _isLoading = false;
       refreshState();
       // Unique, shareable URL for the opened course.
-      final slug = effectiveCourse['slug']?.toString() ?? '';
-      url_strategy.replaceBrowserPath(
-          slug.isEmpty ? '/courses' : '/courses/$slug');
-      // Course-list refresh moves off the critical path.
-      unawaited(widget.client.getCourses(token: _token).then((refreshed) {
-        if (!mounted) return;
-        _courses = refreshed.map(decorateRemoteCourse).toList();
-        refreshState();
-      }).catchError((_) {}));
+      final slug = course['slug']?.toString() ?? '';
+      if (_selectedIndex == 2 && _courseOpen) {
+        url_strategy
+            .replaceBrowserPath(slug.isEmpty ? '/courses' : '/courses/$slug');
+      }
       await _persistLocalCache();
       log(
         level: DebugLogLevel.debug,
         source: 'Portal.UI/open_course',
         message: "Opened course: Portal.UI/open_course \u2014 "
-            "'${effectiveCourse['title']}' loaded from cloud.",
+            "'${course['title']}' loaded.",
       );
     } catch (error) {
+      if (!mounted || request != _courseGeneration) return;
       final cause = error.toString().replaceFirst('Exception: ', '');
       _selectedCourse = course;
       _courseNotes = const [];
@@ -181,70 +80,42 @@ extension _AppShellNoteLoadingX on _AppShellState {
     }
   }
 
-  Future<void> _selectNote(Map<String, dynamic> noteSummary) async {
-    _isLoading = true;
-    refreshState();
-    try {
-      final detail = await _fetchNoteDetail(noteSummary['id'] as int);
-      _selectedNote = detail;
-      _selectedIndex = 1;
-      _isLoading = false;
-      refreshState();
-      url_strategy.replaceBrowserPath('/notes');
-    } catch (error) {
-      final cause = error.toString().replaceFirst('Exception: ', '');
-      _errorMessage = cause;
-      _isLoading = false;
-      refreshState();
-      log(
-        level: DebugLogLevel.error,
-        source: 'Portal.UI/open_note',
-        message: 'Note not opened: Portal.UI/open_note \u2014 $cause.',
+  Future<void> _openNoteViewer(Map<String, dynamic> note) async {
+    final uuid = note['uuid']?.toString() ?? '';
+    if (uuid.isNotEmpty && note['is_local_draft'] != true) {
+      final previous = Uri.base.fragment;
+      await Navigator.of(context).pushNamed(
+        '/note/${Uri.encodeComponent(uuid)}',
+        arguments: {if (note.containsKey('content')) 'note': note},
       );
-    }
-  }
-
-  Future<void> _openNoteViewer(Map<String, dynamic> noteSummary) async {
-    Map<String, dynamic> detail;
-    try {
-      detail = await _fetchNoteDetail(noteSummary['id'] as int);
-    } catch (error) {
-      final cause = error.toString().replaceFirst('Exception: ', '');
-      showMessage(
-        'Note not opened: Portal.UI/open_note_viewer \u2014 $cause.',
-      );
-      log(
-        level: DebugLogLevel.error,
-        source: 'Portal.UI/open_note_viewer',
-        message: 'Note not opened: Portal.UI/open_note_viewer \u2014 $cause.',
-      );
+      if (!mounted) return;
+      if (_selectedIndex == 2 &&
+          _courseOpen &&
+          previous.startsWith('/courses/')) {
+        url_strategy.replaceBrowserPath(previous);
+      } else {
+        _syncTabUrl();
+      }
       return;
     }
-    if (!mounted) {
-      return;
-    }
-    final uuid = detail['uuid']?.toString() ?? '';
-    if (uuid.isEmpty) {
-      // Local drafts have no server uuid → no URL identity; keep the
-      // in-place dialog for them.
+    try {
+      var detail = await _fetchNoteDetail(note['id'] as int);
+      if (!mounted) return;
       await showDialog<void>(
         context: context,
-        builder: (context) => _NoteViewerDialog(
-          note: detail,
-          onFollowLink: _followNoteLink,
+        builder: (context) => StatefulBuilder(
+          builder: (context, update) => _noteReader(detail, onEdited: (note) {
+            if (context.mounted) update(() => detail = note);
+          }),
         ),
       );
-      return;
+    } catch (error) {
+      if (mounted) {
+        showMessage(
+          'Note not opened: Portal.UI/open_note — ${describeRequestFailure(error)}.',
+        );
+      }
     }
-    // Routed note page: pushes `#/note/<uuid>` so the address bar carries
-    // a unique, shareable URL and browser Back closes the note.
-    await Navigator.of(context).pushNamed(
-      '/note/$uuid',
-      arguments: <String, dynamic>{'note': detail, 'token': _token},
-    );
-    // The popped route restored the underlying route's original name;
-    // re-sync the address bar with the tab actually on screen.
-    _syncTabUrl();
   }
 
   /// Follows a markdown link tapped in the note viewer. External links open
@@ -291,19 +162,23 @@ extension _AppShellNoteLoadingX on _AppShellState {
         _courseNotesLoadingMore) {
       return;
     }
+    final request = _courseGeneration;
     _courseNotesLoadingMore = true;
     refreshState();
     try {
       final page = await widget.client.getCourseNotesPage(courseId,
           token: _token, limit: 20, offset: _courseNotesOffset);
+      if (!mounted || request != _courseGeneration) return;
       final rows = (page['results'] as List<dynamic>? ?? const [])
           .map((item) => Map<String, dynamic>.from(item as Map))
           .toList();
       _courseNotes = [..._courseNotes, ...rows];
       _courseNotesOffset += rows.length;
       _courseNotesHasMore = page['has_more'] == true && rows.isNotEmpty;
-    } catch (_) {
-      // Silent: the next scroll retries.
+    } catch (error) {
+      if (!mounted || request != _courseGeneration) return;
+      showMessage('Course notes not loaded: Portal.Sync.Courses/load — '
+          '${describeRequestFailure(error)}.');
     }
     _courseNotesLoadingMore = false;
     refreshState();
@@ -326,7 +201,12 @@ extension _AppShellNoteLoadingX on _AppShellState {
       refreshState();
       return draft;
     }
-    final detail = await widget.client.getNoteDetail(noteId, token: _token);
+    final owner = _token;
+    final detail = await widget.client.getNoteDetail(noteId, token: owner);
+    if (owner != _token) {
+      throw StateError(
+          'Note not opened: Portal.UI/open_note — the signed-in account changed.');
+    }
     _selectedNote = detail;
     refreshState();
     return detail;
@@ -387,6 +267,7 @@ Map<String, dynamic>? _matchNoteLinkTarget(
     final candidates = <String>{
       resolved,
       '$resolved.md',
+      '$resolved.mdx',
       resolved.endsWith('/') ? '${resolved}index.md' : '$resolved/index.md',
     };
     // Site-root-absolute links (`/cv/foundations/filters`) omit the
@@ -398,6 +279,7 @@ Map<String, dynamic>? _matchNoteLinkTarget(
       candidates.addAll({
         prefixed,
         '$prefixed.md',
+        '$prefixed.mdx',
         prefixed.endsWith('/') ? '${prefixed}index.md' : '$prefixed/index.md',
       });
     }
@@ -411,9 +293,7 @@ Map<String, dynamic>? _matchNoteLinkTarget(
   final segments = path.split('/').where((s) => s.isNotEmpty).toList();
   if (segments.isNotEmpty) {
     var last = segments.last;
-    if (last.toLowerCase().endsWith('.md')) {
-      last = last.substring(0, last.length - 3);
-    }
+    last = last.replaceFirst(RegExp(r'\.mdx?$', caseSensitive: false), '');
     final wanted = _slugifyLinkText(last);
     if (wanted.isNotEmpty) {
       for (final note in siblings) {

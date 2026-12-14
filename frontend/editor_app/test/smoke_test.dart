@@ -18,6 +18,8 @@ class _Backend {
   bool hang = true;
   int requests = 0;
   int handshakes = 0;
+  int? sessionStatus;
+  int sessionChecks = 0;
 
   Future<http.Response> handle(http.Request request) {
     requests++;
@@ -36,7 +38,21 @@ class _Backend {
           200,
           headers: {'content-type': 'application/json'}));
     }
-    final isList = path.endsWith('/courses/') || path.endsWith('/activity/');
+    if (path.endsWith('/auth/session/') && sessionStatus != null) {
+      sessionChecks++;
+      if (sessionStatus == 0) throw http.ClientException('Connection refused');
+      final body = sessionStatus == 200
+          ? {
+              'authenticated': true,
+              'user': {'username': 'alice'}
+            }
+          : {'detail': sessionStatus == 401 ? 'Invalid token.' : 'Unavailable'};
+      return Future.value(http.Response(jsonEncode(body), sessionStatus!,
+          headers: {'content-type': 'application/json'}));
+    }
+    final isList = path.endsWith('/courses/') ||
+        path.endsWith('/notes/deleted/') ||
+        path.endsWith('/bookmarks/');
     return Future.value(http.Response(isList ? '[]' : '{}', 200,
         headers: {'content-type': 'application/json'}));
   }
@@ -243,6 +259,126 @@ void main() {
       expect(find.textContaining('A new version is available'), findsNothing);
     });
   });
+  for (final status in [0, 503, 401]) {
+    testWidgets('session check $status clears only a rejected credential',
+        (tester) async {
+      SharedPreferences.setMockInitialValues(_seenFirstRun({
+        'notechondria.editor.session': jsonEncode({'token': _secretToken}),
+        'notechondria.editor.local_stats': jsonEncode({
+          'onboarding_seen': true,
+          'install_hint_dismissed': true,
+          'starter_workspace_seeded_at': '2026-01-02',
+        }),
+      }));
+      final backend = _Backend()
+        ..hang = false
+        ..sessionStatus = status;
+      await _pumpEditor(tester, backend);
+      await _pumpSeconds(tester, 3);
+      final prefs = await SharedPreferences.getInstance();
+      const key = 'notechondria.editor.session';
+      expect(backend.sessionChecks, 1);
+      if (status == 401) {
+        expect(prefs.containsKey(key), isFalse);
+      } else {
+        expect(prefs.getString(key), contains(_secretToken));
+        final retry = find.descendant(
+            of: find.byType(LoadErrorBanner), matching: find.text('Retry'));
+        expect(retry, findsOneWidget);
+        backend.sessionStatus = 200;
+        await tester.tap(retry);
+        await _pumpSeconds(tester, 3);
+        expect(backend.sessionChecks, 2);
+        expect(prefs.getString(key), contains('alice'));
+        expect(find.byType(LoadErrorBanner), findsNothing);
+      }
+      expect(prefs.getString('notechondria.editor.local_logs'),
+          isNot(contains(_secretToken)));
+      await tester.pumpWidget(const SizedBox.shrink());
+      await _pumpSeconds(tester, 15);
+    });
+  }
+
+  testWidgets(
+      'phone editor saves on Back and reopens a bookmark and history offline',
+      (tester) async {
+    tester.view.physicalSize = const Size(320, 680);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    SharedPreferences.setMockInitialValues(_seenFirstRun({
+      'notechondria.editor.local_settings':
+          jsonEncode({'offline_mode': true, 'locale': 'en'}),
+    }));
+    final backend = _Backend()..hang = false;
+    await _pumpEditor(tester, backend);
+    await _pumpSeconds(tester, 3);
+    final feed = find.byType(KnowledgeFeed);
+    final library = tester.widget<KnowledgeFeed>(feed).library;
+    expect(library.history, isEmpty);
+    await tester.tap(find.byKey(const Key('learner-add-note-fab')));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+        find.byKey(const Key('editor-title')), 'Field notes');
+    await tester.enterText(
+        find.byKey(const Key('editor-body')), '# Garden\n\nKeep this heading.');
+    tester.view.viewInsets = const FakeViewPadding(bottom: 310);
+    await tester.pumpAndSettle();
+    final save = find.byKey(const Key('editor-save'));
+    expect(tester.getBottomRight(save).dy, lessThanOrEqualTo(370));
+    expect(save.hitTestable(), findsOneWidget);
+    await tester.tap(find.descendant(
+        of: find.byType(Dialog),
+        matching: find.byType(KnowledgeBookmarkButton)));
+    tester.view.resetViewInsets();
+    await tester.pump();
+    await tester.binding.handlePopRoute();
+    await _pumpSeconds(tester, 2);
+    expect(find.byKey(const Key('editor-body')), findsNothing);
+    expect(library.bookmarks.single['title'], 'Field notes');
+    expect(library.history.single['title'], 'Field notes');
+    final prefs = await SharedPreferences.getInstance();
+    final drafts =
+        jsonDecode(prefs.getString('notechondria.editor.local_drafts')!)
+            as List;
+    expect(drafts.first['content'],
+        '# Field notes\n\n# Garden\n\nKeep this heading.');
+    for (final tab in ['bookmarks', 'history']) {
+      final target = find.byKey(ValueKey('library-$tab'));
+      await tester.ensureVisible(target);
+      await tester.pump();
+      await tester.tap(target);
+      await tester.pump();
+      expect(find.text('Field notes'), findsOneWidget);
+      expect(find.text('Welcome to the editor workspace'), findsNothing);
+    }
+    await tester.tap(find.text('Field notes'));
+    await tester.pumpAndSettle();
+    expect(find.byType(KnowledgeReader), findsOneWidget);
+    expect(library.history, hasLength(1));
+    await tester.tap(find.byType(BackButton).last);
+    await tester.pumpAndSettle();
+    expect(find.byType(KnowledgeReader), findsNothing);
+    await tester.enterText(
+        find.byKey(const Key('library-search')), 'missing phrase');
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('Field notes'), findsNothing);
+    expect(library.bookmarks, hasLength(1));
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await _pumpSeconds(tester, 13);
+    app.bootInitialFragment = '/bookmarks';
+    addTearDown(() => app.bootInitialFragment = '');
+    await _pumpEditor(tester, backend);
+    await _pumpSeconds(tester, 3);
+    final restored = tester.widget<KnowledgeFeed>(feed);
+    expect(restored.initialTab, KnowledgeTab.bookmarks);
+    expect(restored.library.bookmarks.single['title'], 'Field notes');
+    expect(restored.library.history.single['title'], 'Field notes');
+    expect(find.text('Field notes'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await _pumpSeconds(tester, 13);
+  });
+
   // Last: the boot test above draws app.main()'s warm-up frame, which reuses
   // the binding's last frame time, so it must run before these tests pump
   // frames on their own fake clocks.

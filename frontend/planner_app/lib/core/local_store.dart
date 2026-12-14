@@ -103,7 +103,7 @@ class _LocalAppStore {
       'Categories': sz(_coursesKey),
       'Cached server data': sz(_cacheKey),
       'Recycle bin': sz(_trashedDraftsKey) + sz(_trashedCoursesKey),
-      'Calendars': sz(_calendarFeedsKey),
+      if (sz(_calendarFeedsKey) > 2) 'Archived items': sz(_calendarFeedsKey),
       'Debug logs': sz(_logsKey),
       'Settings': sz(_settingsKey),
       'Stats': sz(_statsKey),
@@ -118,9 +118,7 @@ class _LocalAppStore {
       'api_base_url': _defaultApiBaseUrl(),
       'offline_mode': false,
       'updated_at': DateTime.now().toUtc().toIso8601String(),
-      'log_preferences': {
-        'copy_include_timestamps': true,
-      },
+      'log_preferences': {'copy_include_timestamps': true},
     };
   }
 
@@ -141,11 +139,7 @@ class _LocalAppStore {
   }
 
   static Map<String, dynamic> defaultCache() {
-    return {
-      'courses': <Map<String, dynamic>>[],
-      'activity': <Map<String, dynamic>>[],
-      'updated_at': null,
-    };
+    return {'courses': <Map<String, dynamic>>[], 'updated_at': null};
   }
 
   static Future<_LocalAppSnapshot> load() async {
@@ -179,8 +173,9 @@ class _LocalAppStore {
   static List<Map<String, dynamic>> _pruneTrashed(
     List<Map<String, dynamic>> entries,
   ) {
-    final threshold =
-        DateTime.now().toUtc().subtract(const Duration(days: _trashTtlDays));
+    final threshold = DateTime.now().toUtc().subtract(
+          const Duration(days: _trashTtlDays),
+        );
     return entries.where((entry) {
       final raw = entry['trashed_at']?.toString();
       if (raw == null || raw.isEmpty) return true;
@@ -267,10 +262,7 @@ class _LocalAppStore {
     try {
       final decoded = jsonDecode(raw);
       if (decoded is Map) {
-        return {
-          ...fallback,
-          ...Map<String, dynamic>.from(decoded),
-        };
+        return {...fallback, ...Map<String, dynamic>.from(decoded)};
       }
     } catch (_) {}
     return Map<String, dynamic>.from(fallback);

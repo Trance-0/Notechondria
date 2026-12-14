@@ -66,6 +66,13 @@ class _MarkdownHighlightingController extends TextEditingController {
     TextStyle? style,
     required bool withComposing,
   }) {
+    // Keep Flutter's composing range and underline while an IME is active.
+    if (withComposing &&
+        value.isComposingRangeValid &&
+        !value.composing.isCollapsed) {
+      return super
+          .buildTextSpan(context: context, style: style, withComposing: true);
+    }
     final theme = Theme.of(context);
     final base = style ?? const TextStyle();
     final children = <InlineSpan>[];
@@ -76,21 +83,25 @@ class _MarkdownHighlightingController extends TextEditingController {
       final trimmed = line.trimLeft();
       if (trimmed.startsWith('```') || trimmed.startsWith('~~~')) {
         inFence = !inFence;
-        children.add(TextSpan(
-          text: line,
-          style: base.copyWith(
-            color: theme.colorScheme.primary,
-            fontFamily: 'monospace',
+        children.add(
+          TextSpan(
+            text: line,
+            style: base.copyWith(
+              color: theme.colorScheme.primary,
+              fontFamily: 'monospace',
+            ),
           ),
-        ));
+        );
       } else if (inFence) {
-        children.add(TextSpan(
-          text: line,
-          style: base.copyWith(
-            fontFamily: 'monospace',
-            color: theme.colorScheme.onSurfaceVariant,
+        children.add(
+          TextSpan(
+            text: line,
+            style: base.copyWith(
+              fontFamily: 'monospace',
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
           ),
-        ));
+        );
       } else {
         final headerMatch = RegExp(r'^(#{1,6})(\s+.*)$').firstMatch(line);
         final quoteMatch = RegExp(r'^(\s*>+\s*)(.*)$').firstMatch(line);
@@ -101,48 +112,57 @@ class _MarkdownHighlightingController extends TextEditingController {
           final rest = headerMatch.group(2)!;
           final level = hashes.length;
           final fontSize = (base.fontSize ?? 14) + (7 - level) * 1.5;
-          children.add(TextSpan(
-            text: hashes,
-            style: base.copyWith(color: theme.colorScheme.primary),
-          ));
-          children.addAll(_inlineSpans(
-            rest,
-            base.copyWith(
-              fontWeight: FontWeight.w800,
-              fontSize: fontSize,
+          children.add(
+            TextSpan(
+              text: hashes,
+              style: base.copyWith(color: theme.colorScheme.primary),
             ),
-            theme,
-          ));
+          );
+          children.addAll(
+            _inlineSpans(
+              rest,
+              base.copyWith(fontWeight: FontWeight.w800, fontSize: fontSize),
+              theme,
+            ),
+          );
         } else if (quoteMatch != null) {
-          children.add(TextSpan(
-            text: quoteMatch.group(1),
-            style: base.copyWith(color: theme.colorScheme.primary),
-          ));
-          children.addAll(_inlineSpans(
-            quoteMatch.group(2)!,
-            base.copyWith(
-              color: theme.colorScheme.onSurfaceVariant,
-              fontStyle: FontStyle.italic,
+          children.add(
+            TextSpan(
+              text: quoteMatch.group(1),
+              style: base.copyWith(color: theme.colorScheme.primary),
             ),
-            theme,
-          ));
+          );
+          children.addAll(
+            _inlineSpans(
+              quoteMatch.group(2)!,
+              base.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+                fontStyle: FontStyle.italic,
+              ),
+              theme,
+            ),
+          );
         } else if (bulletMatch != null) {
-          children.add(TextSpan(
-            text: bulletMatch.group(1),
-            style: base.copyWith(
-              color: theme.colorScheme.primary,
-              fontWeight: FontWeight.w700,
+          children.add(
+            TextSpan(
+              text: bulletMatch.group(1),
+              style: base.copyWith(
+                color: theme.colorScheme.primary,
+                fontWeight: FontWeight.w700,
+              ),
             ),
-          ));
+          );
           children.addAll(_inlineSpans(bulletMatch.group(2)!, base, theme));
         } else if (orderedMatch != null) {
-          children.add(TextSpan(
-            text: orderedMatch.group(1),
-            style: base.copyWith(
-              color: theme.colorScheme.primary,
-              fontWeight: FontWeight.w700,
+          children.add(
+            TextSpan(
+              text: orderedMatch.group(1),
+              style: base.copyWith(
+                color: theme.colorScheme.primary,
+                fontWeight: FontWeight.w700,
+              ),
             ),
-          ));
+          );
           children.addAll(_inlineSpans(orderedMatch.group(2)!, base, theme));
         } else {
           children.addAll(_inlineSpans(line, base, theme));
@@ -178,21 +198,25 @@ class _MarkdownHighlightingController extends TextEditingController {
           style: base.copyWith(decoration: TextDecoration.lineThrough),
         ));
       } else if (token.startsWith('`')) {
-        result.add(TextSpan(
-          text: token,
-          style: base.copyWith(
-            fontFamily: 'monospace',
-            backgroundColor: theme.colorScheme.surfaceContainerHighest,
+        result.add(
+          TextSpan(
+            text: token,
+            style: base.copyWith(
+              fontFamily: 'monospace',
+              backgroundColor: theme.colorScheme.surfaceContainerHighest,
+            ),
           ),
-        ));
+        );
       } else if (token.startsWith('[')) {
-        result.add(TextSpan(
-          text: token,
-          style: base.copyWith(
-            color: theme.colorScheme.primary,
-            decoration: TextDecoration.underline,
+        result.add(
+          TextSpan(
+            text: token,
+            style: base.copyWith(
+              color: theme.colorScheme.primary,
+              decoration: TextDecoration.underline,
+            ),
           ),
-        ));
+        );
       } else {
         // Single * or _ → italic
         result.add(TextSpan(
@@ -313,22 +337,14 @@ class _AttachmentSheetRow extends StatelessWidget {
       trailing: onDelete != null
           ? IconButton(
               icon: const Icon(Icons.delete_outline),
-              tooltip: 'Remove attachment',
+              tooltip: AppLocalizations.of(context).commonRemove,
               onPressed: onDelete,
             )
           : cloudUrl != null
               ? IconButton(
                   icon: const Icon(Icons.link),
-                  tooltip: 'Copy link',
-                  onPressed: () {
-                    Clipboard.setData(ClipboardData(text: cloudUrl!));
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
-                        content: Text('Link copied to clipboard'),
-                        duration: Duration(seconds: 2),
-                      ),
-                    );
-                  },
+                  tooltip: AppLocalizations.of(context).noteCopyLink,
+                  onPressed: () => copyMessageToClipboard(context, cloudUrl!),
                 )
               : null,
     );

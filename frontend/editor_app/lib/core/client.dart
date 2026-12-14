@@ -9,7 +9,6 @@ abstract class NotechondriaClient implements AuthClient {
   /// capabilities, storage architecture).
   Future<HandshakeResult> verifyHandshake(String rawCandidateBaseUrl);
 
-  Future<Map<String, dynamic>> getFrontPage({String? token});
   Future<List<Map<String, dynamic>>> getCourses({String? token});
   Future<Map<String, dynamic>> createCourse(
     String token,
@@ -72,31 +71,6 @@ abstract class NotechondriaClient implements AuthClient {
     String token,
     int noteId,
     int versionId,
-  );
-  Future<List<Map<String, dynamic>>> getActivity({String? token});
-  Future<Map<String, dynamic>> getActivityWeek(
-    String token, {
-    String? startDate,
-  });
-  Future<List<Map<String, dynamic>>> getCalendarFeeds(String token);
-  Future<Map<String, dynamic>> createCalendarFeed(
-    String token,
-    Map<String, dynamic> payload,
-  );
-  Future<Map<String, dynamic>> updateCalendarFeed(
-    String token,
-    int feedId,
-    Map<String, dynamic> payload,
-  );
-  Future<void> deleteCalendarFeed(String token, int feedId);
-  Future<Map<String, dynamic>> startNoteSession(
-    String token,
-    Map<String, dynamic> payload,
-  );
-  Future<Map<String, dynamic>> updateNoteSession(
-    String token,
-    int sessionId,
-    Map<String, dynamic> payload,
   );
   Future<Map<String, dynamic>> subscribeCourse(String token, int courseId);
   Future<Map<String, dynamic>> subscribePrivateCourse(
@@ -188,20 +162,7 @@ abstract class NotechondriaClient implements AuthClient {
 
   /// Clear the cover image for the given note. Returns the updated
   /// note summary (now with `cover_image_url == ''`).
-  Future<Map<String, dynamic>> deleteNoteCoverImage(
-    String token,
-    int noteId,
-  );
-  Future<List<Map<String, dynamic>>> getPlannerEvents(String token);
-  Future<Map<String, dynamic>> createPlannerEvent(
-    String token,
-    Map<String, dynamic> payload,
-  );
-  Future<Map<String, dynamic>> updatePlannerEvent(
-    String token,
-    int eventId,
-    Map<String, dynamic> payload,
-  );
+  Future<Map<String, dynamic>> deleteNoteCoverImage(String token, int noteId);
 }
 
 /// Outcome of a backend handshake probe. See

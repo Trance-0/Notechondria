@@ -25,9 +25,11 @@ class LocalFolderReconnectView extends StatefulWidget {
     required this.controller,
     this.onUseBrowserLocal,
     this.onOpened,
+    this.compact = false,
   });
 
   final LocalFolderController controller;
+  final bool compact;
 
   /// "Use browser-local mode instead": the app's `disconnectFolder()`.
   final Future<void> Function()? onUseBrowserLocal;
@@ -49,15 +51,23 @@ class _LocalFolderReconnectViewState extends State<LocalFolderReconnectView> {
   LocalFolderController get _c => widget.controller;
 
   Future<void> _settle(Future<PickOutcome> pending) async {
+    final controller = _c;
+    final onOpened = widget.onOpened;
     setState(() => _busy = true);
     try {
       final outcome = await pending;
+      if (!mounted) {
+        if (controller.state == LocalFolderState.active) await onOpened?.call();
+        return;
+      }
       final message = pickOutcomeMessage(outcome);
       setState(() {
         _feedback = message == null
             ? null
             : ActionFeedback(
-                message: scrubSessionSentinels(message), isError: true);
+                message: scrubSessionSentinels(message),
+                isError: true,
+              );
         _followUps = switch (outcome) {
           PickRefused(canSwitch: true) => {_FollowUp.switchFolder},
           PickLooksLikeCopy() => {_FollowUp.giveIdentity},
@@ -79,8 +89,12 @@ class _LocalFolderReconnectViewState extends State<LocalFolderReconnectView> {
     if (_c.state == LocalFolderState.active) {
       await widget.onOpened?.call();
     } else if (_feedback == null && _c.failure != null) {
-      setState(() => _feedback = ActionFeedback(
-          message: scrubSessionSentinels(_c.failure!.message), isError: true));
+      setState(
+        () => _feedback = ActionFeedback(
+          message: scrubSessionSentinels(_c.failure!.message),
+          isError: true,
+        ),
+      );
     }
   }
 
@@ -100,9 +114,15 @@ class _LocalFolderReconnectViewState extends State<LocalFolderReconnectView> {
   }
 
   Future<void> _switch() async {
+    final controller = _c;
+    final onOpened = widget.onOpened;
     setState(() => _busy = true);
     try {
-      await _c.switchToPicked();
+      await controller.switchToPicked();
+      if (!mounted) {
+        if (controller.state == LocalFolderState.active) await onOpened?.call();
+        return;
+      }
       setState(() {
         _feedback = null;
         _followUps = const {};
@@ -125,8 +145,29 @@ class _LocalFolderReconnectViewState extends State<LocalFolderReconnectView> {
         final detail = _c.unavailableDetail(isRead: true);
         final canChoose = state == LocalFolderState.needsPick ||
             (state == LocalFolderState.error &&
-                const {'permission', 'restore_handle'}
-                    .contains(_c.failure?.process));
+                const {
+                  'permission',
+                  'restore_handle',
+                }.contains(_c.failure?.process));
+        if (widget.compact && state == LocalFolderState.needsPermission) {
+          return Material(
+            color: theme.colorScheme.errorContainer,
+            child: SafeArea(
+              bottom: false,
+              child: ListTile(
+                dense: true,
+                title: Text(l10n.localFolderStateNeedsPermission),
+                subtitle: Text(
+                  l10n.localFolderReconnect(name),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                trailing: const Icon(Icons.folder_open_outlined),
+                onTap: _busy ? null : _reconnect,
+              ),
+            ),
+          );
+        }
         return Center(
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 560),
@@ -138,58 +179,67 @@ class _LocalFolderReconnectViewState extends State<LocalFolderReconnectView> {
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(l10n.localFolderViewTitle(name),
-                        style: theme.textTheme.titleLarge),
+                    Text(
+                      l10n.localFolderViewTitle(name),
+                      style: theme.textTheme.titleLarge,
+                    ),
                     const SizedBox(height: 12),
                     if (state == LocalFolderState.opening ||
                         state == LocalFolderState.scanning)
                       const LinearProgressIndicator(),
                     if (detail != null)
                       FeedbackText(
-                          feedback:
-                              ActionFeedback(message: detail, isError: true)),
+                        feedback: ActionFeedback(
+                          message: detail,
+                          isError: true,
+                        ),
+                      ),
                     const SizedBox(height: 12),
-                    Wrap(spacing: 8, runSpacing: 8, children: [
-                      if (state == LocalFolderState.needsPermission)
-                        FilledButton(
-                          onPressed: _busy ? null : _reconnect,
-                          child: Text(l10n.localFolderReconnect(name)),
-                        ),
-                      if (canChoose)
-                        FilledButton(
-                          onPressed: _busy ? null : _chooseAgain,
-                          child: Text(l10n.localFolderChooseAgain(name)),
-                        ),
-                      if (_followUps.contains(_FollowUp.switchFolder))
-                        OutlinedButton(
-                          onPressed: _busy ? null : _switch,
-                          child: Text(l10n.localFolderSwitch),
-                        ),
-                      if (_followUps.contains(_FollowUp.checkRemembered))
-                        OutlinedButton(
-                          onPressed: _busy ? null : _checkRemembered,
-                          child: Text(l10n.localFolderCheckRemembered),
-                        ),
-                      if (_followUps.contains(_FollowUp.giveIdentity))
-                        OutlinedButton(
-                          onPressed: _busy
-                              ? null
-                              : () => _settle(_c.giveCopyOwnIdentity()),
-                          child: Text(l10n.localFolderGiveIdentity),
-                        ),
-                      if (_followUps.contains(_FollowUp.moved))
-                        OutlinedButton(
-                          onPressed: _busy
-                              ? null
-                              : () => _settle(_c.treatPickedAsMoved()),
-                          child: Text(l10n.localFolderSameMoved),
-                        ),
-                      if (widget.onUseBrowserLocal != null)
-                        TextButton(
-                          onPressed: _busy ? null : widget.onUseBrowserLocal,
-                          child: Text(l10n.localFolderUseBrowserLocal),
-                        ),
-                    ]),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        if (state == LocalFolderState.needsPermission)
+                          FilledButton(
+                            onPressed: _busy ? null : _reconnect,
+                            child: Text(l10n.localFolderReconnect(name)),
+                          ),
+                        if (canChoose)
+                          FilledButton(
+                            onPressed: _busy ? null : _chooseAgain,
+                            child: Text(l10n.localFolderChooseAgain(name)),
+                          ),
+                        if (_followUps.contains(_FollowUp.switchFolder))
+                          OutlinedButton(
+                            onPressed: _busy ? null : _switch,
+                            child: Text(l10n.localFolderSwitch),
+                          ),
+                        if (_followUps.contains(_FollowUp.checkRemembered))
+                          OutlinedButton(
+                            onPressed: _busy ? null : _checkRemembered,
+                            child: Text(l10n.localFolderCheckRemembered),
+                          ),
+                        if (_followUps.contains(_FollowUp.giveIdentity))
+                          OutlinedButton(
+                            onPressed: _busy
+                                ? null
+                                : () => _settle(_c.giveCopyOwnIdentity()),
+                            child: Text(l10n.localFolderGiveIdentity),
+                          ),
+                        if (_followUps.contains(_FollowUp.moved))
+                          OutlinedButton(
+                            onPressed: _busy
+                                ? null
+                                : () => _settle(_c.treatPickedAsMoved()),
+                            child: Text(l10n.localFolderSameMoved),
+                          ),
+                        if (widget.onUseBrowserLocal != null)
+                          TextButton(
+                            onPressed: _busy ? null : widget.onUseBrowserLocal,
+                            child: Text(l10n.localFolderUseBrowserLocal),
+                          ),
+                      ],
+                    ),
                     if (_feedback != null) ...[
                       const SizedBox(height: 12),
                       FeedbackText(feedback: _feedback!),
@@ -203,6 +253,46 @@ class _LocalFolderReconnectViewState extends State<LocalFolderReconnectView> {
       },
     );
   }
+}
+
+/// Keep the open workspace mounted if a write or rescan loses permission.
+/// A cold start still uses the full reconnect view.
+class LocalFolderSessionBanner extends StatelessWidget {
+  const LocalFolderSessionBanner({
+    super.key,
+    required this.controller,
+    required this.onUseBrowserLocal,
+    required this.onOpened,
+  });
+
+  final LocalFolderController controller;
+  final Future<void> Function() onUseBrowserLocal;
+  final Future<void> Function() onOpened;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+        listenable: controller,
+        builder: (context, _) {
+          if (!const {
+            LocalFolderState.needsPermission,
+            LocalFolderState.needsPick,
+            LocalFolderState.error,
+          }.contains(controller.state)) return const SizedBox.shrink();
+          return ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.sizeOf(context).height * .35,
+            ),
+            child: SingleChildScrollView(
+              child: LocalFolderReconnectView(
+                compact: true,
+                controller: controller,
+                onUseBrowserLocal: onUseBrowserLocal,
+                onOpened: onOpened,
+              ),
+            ),
+          );
+        },
+      );
 }
 
 /// The one-line banners of 2.10 rule 5: a folder connected in another tab
@@ -237,7 +327,9 @@ class LocalFolderChangeBanner extends StatelessWidget {
         return MaterialBanner(
           content: FeedbackText(
             feedback: ActionFeedback(
-                message: scrubSessionSentinels(message), isError: true),
+              message: scrubSessionSentinels(message),
+              isError: true,
+            ),
           ),
           actions: const [SizedBox.shrink()],
         );

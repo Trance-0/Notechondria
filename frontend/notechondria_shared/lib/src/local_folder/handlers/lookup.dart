@@ -19,41 +19,12 @@ import 'records.dart';
 /// field that can change ([restatNoteBodies], L2A-5).
 const int kRestatChunk = 500;
 
-/// Reads in flight at once where a route reads many files (a search, or a
-/// listing that finds many new notes). Chromium's folder backend answers
-/// parallel reads faster than reads one after another.
-const int kFolderReadBatch = 32;
-
-/// [read] for every item, [kFolderReadBatch] at a time, in item order.
-Future<List<T>> readInBatches<S, T>(
-    List<S> items, Future<T> Function(S item) read) async {
-  final out = <T>[];
-  for (var i = 0; i < items.length; i += kFolderReadBatch) {
-    out.addAll(await Future.wait(
-        [for (final item in items.skip(i).take(kFolderReadBatch)) read(item)]));
-  }
-  return out;
-}
-
 /// The skip set of a lookup. Reads skip the paths of a pending record that
 /// failed to roll forward (6.2 R3). Writes look notes up without it, so the
 /// write itself is refused with `writeBlockedByJournal` instead of a 404
 /// or a second note for the same draft (P1B-3).
 Set<String> lookupSkip(LocalHandlerContext ctx) =>
     ctx.request.isRead ? ctx.skipPaths : const <String>{};
-
-/// The entry of [path] as it is on disk: [old] when the size and
-/// `lastModified` still match it, else the file indexed again; null when
-/// the file is gone.
-Future<IndexedFile?> _entryOnDisk(
-    LocalHandlerContext ctx, String path, IndexedFile? old) async {
-  final stat = await ctx.fs.stat(path);
-  if (stat == null) return null;
-  if (old != null && stat.sameAs(old.size, old.lastModified)) return old;
-  final text =
-      indexReadsContent(path) ? await readTextOrNull(ctx.fs, path) : null;
-  return indexFile(path, stat, text);
-}
 
 /// Lists `notes/` (and, with [trashed], `trash/notes/`; without [live],
 /// only that): drops index entries whose file is gone, indexes files the
@@ -62,7 +33,9 @@ Future<IndexedFile?> _entryOnDisk(
 /// changed; 3.8, L2A-1). Paths in [skip] are not read. True when the index
 /// changed.
 Future<bool> refreshNoteListing(LocalHandlerContext ctx,
-    {bool live = true, bool trashed = false, Set<String> skip = const {}}) async {
+    {bool live = true,
+    bool trashed = false,
+    Set<String> skip = const {}}) async {
   final index = ctx.index;
   final changes = <String, IndexedFile?>{};
   final verified = <String>[];
@@ -82,17 +55,26 @@ Future<bool> refreshNoteListing(LocalHandlerContext ctx,
             (!index.files.containsKey(path) || ctx.isUnverified(path)))
           path,
     ];
-    final entries = await readInBatches(
-        paths, (String path) => _entryOnDisk(ctx, path, index.files[path]));
-    for (var i = 0; i < paths.length; i++) {
-      final path = paths[i];
-      final entry = entries[i];
-      if (entry == null) {
-        if (index.files.containsKey(path)) changes[path] = null;
-      } else if (identical(entry, index.files[path])) {
-        verified.add(path);
-      } else {
-        changes[path] = entry;
+    for (var start = 0; start < paths.length; start += kFolderReadBatch) {
+      final batch = paths.skip(start).take(kFolderReadBatch).toList();
+      final entries = await Future.wait([
+        for (final path in batch)
+          readIndexEntry(ctx.fs, path, index.files[path]),
+      ]);
+      for (var i = 0; i < batch.length; i++) {
+        final path = batch[i];
+        final entry = entries[i];
+        if (entry == null) {
+          if (index.files.containsKey(path)) changes[path] = null;
+        } else if (identical(entry, index.files[path])) {
+          verified.add(path);
+        } else {
+          changes[path] = entry;
+        }
+      }
+      if (ctx.pageFull && (changes.isNotEmpty || verified.isNotEmpty)) {
+        ctx.updateIndex(changes, verified: verified);
+        ctx.nextReadPage();
       }
     }
   }
@@ -118,8 +100,8 @@ Future<NoteRecord?> rereadNote(LocalHandlerContext ctx, IndexedNote n,
   if (!record.stat.sameAs(n.body.size, n.body.lastModified)) {
     changes[record.path] = indexNoteBody(record.path, record.stat, record.note);
   }
-  final read = indexSidecar(
-      record.sidecarPath, const FolderStat(size: 0, lastModified: 0), record.sidecar);
+  final read = indexSidecar(record.sidecarPath,
+      const FolderStat(size: 0, lastModified: 0), record.sidecar);
   if (!sameSidecarFields(read, n.sidecar)) {
     final sidecarStat = await ctx.fs.stat(record.sidecarPath);
     if (sidecarStat != null) {
@@ -149,7 +131,7 @@ Future<int> restatNoteBodies(LocalHandlerContext ctx,
   ].take(limit).toList();
   checked.addAll(paths);
   final entries = await readInBatches(
-      paths, (String path) => _entryOnDisk(ctx, path, index.files[path]));
+      paths, (String path) => readIndexEntry(ctx.fs, path, index.files[path]));
   final changes = <String, IndexedFile?>{
     for (var i = 0; i < paths.length; i++)
       if (!identical(entries[i], index.files[paths[i]])) paths[i]: entries[i],
@@ -178,8 +160,8 @@ Future<List<NoteRecord>> findNotes(
   final seen = tried ?? <String>{};
   final found = <NoteRecord>[];
   Future<void> pass() async {
-    for (final n in indexedNotes(ctx.index,
-        live: live, trashed: trashed, skip: skip)) {
+    for (final n
+        in indexedNotes(ctx.index, live: live, trashed: trashed, skip: skip)) {
       if (limit != null && found.length >= limit) return;
       if (seen.contains(n.path) || !where(n)) continue;
       seen.add(n.path);

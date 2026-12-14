@@ -155,9 +155,10 @@ extension _AppShellSettingsActionsX on _AppShellState {
     final token = _token;
     if (token == null || token.isEmpty) {
       return const ActionFeedback(
-          message: 'Settings saved locally: '
-              'Editor.Sync.Settings/save \u2014 '
-              'no cloud session; will push on next sign-in.');
+        message: 'Settings saved locally: '
+            'Editor.Sync.Settings/save \u2014 '
+            'your preferences will sync when you sign in.',
+      );
     }
     try {
       if (localSettingsChanged) {
@@ -196,7 +197,7 @@ extension _AppShellSettingsActionsX on _AppShellState {
         level: DebugLogLevel.info,
         source: 'Editor.Sync.Settings/save',
         message: 'Settings saved: Editor.Sync.Settings/save \u2014 '
-            '$summary pushed to cloud.',
+            '$summary saved to $_destination.',
       );
       return ActionFeedback(
           message: 'Settings saved: Editor.Sync.Settings/save \u2014 '
@@ -235,33 +236,29 @@ extension _AppShellSettingsActionsX on _AppShellState {
       log(
         level: DebugLogLevel.warning,
         source: 'Editor.Sync.Settings/save',
-        message: 'Settings saved locally, cloud push deferred: '
+        message: 'Settings saved locally, sync deferred: '
             'Editor.Sync.Settings/save \u2014 '
             'remote update for $summary failed ($detail).',
       );
       return ActionFeedback(
           message: 'Settings saved locally: '
               'Editor.Sync.Settings/save \u2014 '
-              'sync pending for $summary (cloud: $detail).');
+              'sync pending for $summary ($_destination: $detail).');
     }
   }
 
   Future<ActionFeedback> _uploadAvatar() async {
     final token = _token;
     if (token == null || token.isEmpty) {
-      return const ActionFeedback(
-          message: 'Avatar not updated: '
-              'Editor.Sync.Settings/avatar.upload \u2014 '
-              'no cloud session; sign in first.',
-          isError: true);
+      return ActionFeedback(
+        message: 'Avatar not updated: '
+            'Editor.Sync.Settings/avatar.upload \u2014 '
+            '$_sessionHint',
+        isError: true,
+      );
     }
     try {
-      final file = await openFile(
-        acceptedTypeGroups: const [
-          XTypeGroup(
-              label: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp']),
-        ],
-      );
+      final file = await openFile(acceptedTypeGroups: imageFileTypes());
       if (file == null) {
         return const ActionFeedback(
             message: 'Avatar update cancelled: '
@@ -313,12 +310,12 @@ extension _AppShellSettingsActionsX on _AppShellState {
         level: DebugLogLevel.info,
         source: 'Editor.Sync.Settings/avatar.upload',
         message: 'Avatar updated: Editor.Sync.Settings/avatar.upload \u2014 '
-            'server accepted new image.',
+            'image saved to $_destination.',
       );
-      return const ActionFeedback(
+      return ActionFeedback(
           message: 'Avatar updated: '
               'Editor.Sync.Settings/avatar.upload \u2014 '
-              'server accepted new image.');
+              'image saved to $_destination.');
     } catch (error) {
       final cause = error.toString().replaceFirst('Exception: ', '');
       log(

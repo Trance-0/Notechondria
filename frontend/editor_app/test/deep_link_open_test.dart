@@ -1,4 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:notechondria_shared/notechondria_shared.dart'
+    show KnowledgeReader;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:editor_app/main.dart';
 
@@ -81,6 +83,8 @@ void main() {
     ));
     await tester.pumpAndSettle(const Duration(seconds: 3));
 
+    final reader = tester.widget<KnowledgeReader>(find.byType(KnowledgeReader));
+    expect(reader.library.history.single['uuid'], uuid);
     expect(client.getNoteByUuidCalls, greaterThan(0),
         reason: 'the deep link should fetch the note by uuid');
     expect(find.text('Shared Note Title'), findsWidgets,

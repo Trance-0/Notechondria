@@ -21,8 +21,7 @@ Usage: [TESTS="test/... test/..."] [OVERLAY="frontend/notechondria_shared"]
 
 Baseline at 0.1.202: 8 passed (the OPFS test 7, the timing test 1, about
 30 s). The timing test fails when a timed step holds the folder lock for
-2 s or more. The shared package's explicit pub get exits 1 on the known
-activityWeightN gen-l10n error after resolving packages; that is accepted.
+2 s or more.
 EOF
 }
 case "${1:-}" in
@@ -38,7 +37,6 @@ scratch_copy "${work}"
 
 script="$(cat <<'EOF'
 cd /work/frontend/notechondria_shared
-step pubget_shared 300 flutter pub get
 ( for _ in $(seq 1 1500); do
     { date +%T
       awk '$4 == "0A" {print "tcp", $2}' /proc/net/tcp

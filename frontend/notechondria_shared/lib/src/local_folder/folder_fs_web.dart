@@ -25,13 +25,18 @@ const bool kLocalFolderOpfsTestHook =
 /// [FolderFs] over a `FileSystemDirectoryHandle` (File System Access API).
 /// Picker, permission, and file promises need no zone wrapper: each is
 /// awaited in Dart through `toDart` (9.2 table).
-class WebFolderFs implements FolderFs {
+class WebFolderFs implements FolderFs, FolderWatchSource {
   WebFolderFs(this.root) : _opfs = false;
 
   WebFolderFs._opfsRoot(this.root) : _opfs = true;
 
   final web.FileSystemDirectoryHandle root;
   final bool _opfs;
+
+  @override
+  void Function() watch(Zone zone, void Function() focus,
+          void Function(Set<String>?) changes) =>
+      watchBrowserFolder(root, zone, focus, changes);
 
   @override
   String get name => root.name;
@@ -67,7 +72,8 @@ class WebFolderFs implements FolderFs {
     final dir = await _directory(segments.sublist(0, segments.length - 1),
         create: create);
     return dir
-        .getFileHandle(segments.last, web.FileSystemGetFileOptions(create: create))
+        .getFileHandle(
+            segments.last, web.FileSystemGetFileOptions(create: create))
         .toDart;
   }
 
@@ -113,8 +119,8 @@ class WebFolderFs implements FolderFs {
   @override
   Future<List<FolderEntry>> list(String directory) =>
       _guard('list', directory, () async {
-        final dir = await _directory(
-            splitFolderPath(directory, operation: 'list'));
+        final dir =
+            await _directory(splitFolderPath(directory, operation: 'list'));
         final children = await directoryChildren(dir);
         return [
           for (final child in children)
@@ -150,11 +156,10 @@ class WebFolderFs implements FolderFs {
           throw FolderFsException(FolderErrorKind.invalidPath,
               operation: 'remove', path: path, cause: 'cannot remove the root');
         }
-        final dir =
-            await _directory(segments.sublist(0, segments.length - 1));
+        final dir = await _directory(segments.sublist(0, segments.length - 1));
         await dir
-            .removeEntry(
-                segments.last, web.FileSystemRemoveOptions(recursive: recursive))
+            .removeEntry(segments.last,
+                web.FileSystemRemoveOptions(recursive: recursive))
             .toDart;
       });
 
@@ -261,3 +266,14 @@ Future<FolderFs> openOpfsTestFolder(String name) async {
       .toDart;
   return WebFolderFs._opfsRoot(dir);
 }
+
+// APFS can return a decomposed spelling for a name the picker supplied
+// composed. Normalize both sides before choosing a collision suffix.
+extension _FileNameNfc on JSString {
+  external JSString normalize();
+}
+
+final _hasNormalize = prototypeHas('String', 'normalize');
+
+String normalizeFolderName(String name) =>
+    _hasNormalize ? name.toJS.normalize().toDart : name;

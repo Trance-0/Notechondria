@@ -30,7 +30,9 @@ class _RemoteMedia extends StatelessWidget {
     final onFail = fallbackUrl.trim().isEmpty
         ? fallback
         : _RemoteMedia(imageUrl: fallbackUrl, fallback: fallback, fit: fit);
-    if (imageUrl.trim().isEmpty) {
+    if (imageUrl.trim().isEmpty ||
+        (_PortalFolder.current?.storageMode == StorageMode.folder &&
+            !isFolderUrl(imageUrl))) {
       return onFail;
     }
     // `nc-folder:` URLs read through the folder (local folder 3.6, T4).
@@ -56,7 +58,6 @@ class _RemoteAvatar extends StatelessWidget {
     this.imageUrl = '',
     this.fallbackImageUrl = '',
     this.fallbackLabel = '',
-    this.fallbackIcon = Icons.person_outline,
   });
 
   final double radius;
@@ -66,7 +67,6 @@ class _RemoteAvatar extends StatelessWidget {
   /// avatar) is empty or fails to load — see [_RemoteMedia.fallbackUrl].
   final String fallbackImageUrl;
   final String fallbackLabel;
-  final IconData fallbackIcon;
 
   @override
   Widget build(BuildContext context) {
@@ -81,10 +81,10 @@ class _RemoteAvatar extends StatelessWidget {
       ),
       alignment: Alignment.center,
       child: fallbackLabel.trim().isEmpty
-          ? Icon(fallbackIcon,
+          ? Icon(Icons.person_outline,
               size: radius, color: colorScheme.onSurfaceVariant)
           : Text(
-              fallbackLabel.trim().substring(0, 1).toUpperCase(),
+              fallbackLabel.trim().characters.first.toUpperCase(),
               style: Theme.of(context).textTheme.titleMedium?.copyWith(
                     fontWeight: FontWeight.w700,
                     color: colorScheme.onSurfaceVariant,

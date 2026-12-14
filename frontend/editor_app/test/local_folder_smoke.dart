@@ -5,6 +5,7 @@
 // NotechondriaApp(localFolder:) with no client, so the production
 // default-client line runs and its inner http.Client() is the zone's
 // failing recorder.
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -20,6 +21,9 @@ import 'package:notechondria_shared/notechondria_shared.dart';
 // ignore: implementation_imports
 import 'package:notechondria_shared/src/local_folder/qualification.dart'
     show LocalFolderProbeInputs;
+// ignore: implementation_imports
+import 'package:notechondria_shared/src/local_folder/folder_lock.dart'
+    show FolderLockMode;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:editor_app/main.dart' as app;
 
@@ -200,7 +204,9 @@ typedef _Seeded = ({MemoryFolderPlatform tab, MemoryFolderFs fs, String uuid});
 /// this page load has a fresh tab of the same origin (shared handle store
 /// and locks) and a preloaded snapshot. Runs with real async.
 Future<_Seeded> _seedFolder(
-    {required bool remember, Map<String, Object> prefs = const {}}) async {
+    {required bool remember,
+    bool pushed = true,
+    Map<String, Object> prefs = const {}}) async {
   SharedPreferences.setMockInitialValues({..._seenFirstRun, ...prefs});
   await LocalFolderBoot.preload();
   final platform = MemoryFolderPlatform();
@@ -212,13 +218,17 @@ Future<_Seeded> _seedFolder(
   await seed.connectPicked(pick!, remember: remember);
   final client = app.HttpNotechondriaClient(
       httpClient: seed.httpClient, initialBaseUrl: _base);
-  final note = await client.createNote(
-      _token, {'title': 'Folder note', 'content': 'Body from the folder'});
+  final note = await client.createNote(_token, {
+    'title': 'Folder note',
+    'content': 'Body from the folder',
+    'editor_mode': 'P'
+  });
   await seed.flushIndex();
   final folderId = seed.record!.folderId;
   seed.dispose();
   final stored = await SharedPreferences.getInstance();
-  await stored.setString('notechondria.editor.folder_pushed', folderId);
+  if (pushed)
+    await stored.setString('notechondria.editor.folder_pushed', folderId);
   await LocalFolderBoot.preload();
   return (tab: platform.anotherTab(), fs: fs, uuid: '${note['uuid']}');
 }
@@ -297,9 +307,7 @@ Future<http.Response> _cloudBackend(http.Request request) async {
       'token': 'cloud-token',
       'user': {'username': 'alice', 'email': 'alice@example.com'},
     };
-  } else if (path.endsWith('/courses/') ||
-      path.endsWith('/activity/') ||
-      path.endsWith('/notes/deleted/')) {
+  } else if (path.endsWith('/courses/') || path.endsWith('/notes/deleted/')) {
     body = <Object?>[];
   } else if (path.endsWith('/notes/')) {
     body = {'results': <Object?>[], 'has_more': false};
@@ -338,7 +346,7 @@ void _registerAppLevelTests() {
     });
 
     testWidgets(
-        'revoked mid-session: the reconnect view replaces the shell, '
+        'revoked mid-session: a banner keeps the shell mounted, '
         'Reconnect resumes, and nothing reaches the network', (tester) async {
       final seeded =
           (await tester.runAsync(() => _seedFolder(remember: true)))!;
@@ -350,10 +358,18 @@ void _registerAppLevelTests() {
         await tester.tap(find.text('Rescan folder'));
         await _pumpSeconds(tester, 2);
         expect(c.state, LocalFolderState.needsPermission);
-        expect(find.text("Reconnect 'Smoke'"), findsOneWidget);
-        expect(find.text(LocalFolderMessages.needsPermission('Smoke')),
+        final banner = find.byType(LocalFolderSessionBanner);
+        final reconnect = find.descendant(
+            of: banner, matching: find.text("Reconnect 'Smoke'"));
+        expect(reconnect, findsOneWidget);
+        expect(find.byType(LocalFolderStatusCard), findsOneWidget);
+        expect(
+            find.descendant(
+                of: banner,
+                matching: find.text(AppLocalizations.of(tester.element(banner))
+                    .localFolderStateNeedsPermission)),
             findsOneWidget);
-        await tester.tap(find.text("Reconnect 'Smoke'"));
+        await tester.tap(reconnect);
         await _pumpSeconds(tester, 3);
         expect(c.state, LocalFolderState.active);
         expect(find.text('Disconnect folder'), findsOneWidget);
@@ -465,6 +481,329 @@ void _registerAppLevelTests() {
       final prefs = await SharedPreferences.getInstance();
       final cache = prefs.getString('notechondria.editor.local_cache') ?? '';
       expect(cache, isNot(contains('Folder note')));
+    });
+
+    testWidgets('a seven second lock hold does not lose the folder session',
+        (tester) async {
+      final seeded =
+          (await tester.runAsync(() => _seedFolder(remember: true)))!;
+      final recorder = await _inFolderZone(() async {
+        final c = _appController(seeded.tab);
+        final release = Completer<void>();
+        final held = seeded.tab.locks
+            .run(c.lockName, FolderLockMode.exclusive, () => release.future);
+        await _pumpApp(tester, c);
+        await _pumpSeconds(tester, 4);
+        release.complete();
+        await held;
+        await _pumpSeconds(tester, 4);
+        expect(c.state, LocalFolderState.active);
+        expect(find.text('Folder note'), findsWidgets);
+        expect(find.byType(AuthHub), findsNothing);
+        await _unmount(tester);
+      });
+      expect(recorder.requests, isEmpty);
+    });
+
+    testWidgets(
+        'Choose again keeps the binding on cancel, empty and wrong folder',
+        (tester) async {
+      final seeded =
+          (await tester.runAsync(() => _seedFolder(remember: false)))!;
+      final other = MemoryFolderFs(name: 'Other');
+      final manifest = jsonDecode(seeded.fs.textOf('manifest.json')!) as Map;
+      manifest['folder_id'] = 'c8007412-8a44-4943-9f69-6c2c2c96b120';
+      await other.writeText('manifest.json', jsonEncode(manifest));
+      final recorder = await _inFolderZone(() async {
+        final c = _appController(seeded.tab);
+        await _pumpApp(tester, c);
+        final button = find.text("Choose 'Smoke' again");
+        for (final choice in [null, MemoryFolderFs(name: 'Empty'), other]) {
+          seeded.tab.picker.willReturn(choice);
+          await tester.tap(button);
+          await _pumpSeconds(tester, 1);
+          expect(button, findsOneWidget);
+          expect(c.state, LocalFolderState.needsPick);
+          expect(c.folderName, 'Smoke');
+        }
+        expect(find.text('Switch to this folder'), findsOneWidget);
+        seeded.tab.picker.willReturn(seeded.fs);
+        await tester.tap(button);
+        await _pumpSeconds(tester, 3);
+        expect(c.state, LocalFolderState.active);
+        expect(find.text('Folder note'), findsWidgets);
+        await _unmount(tester);
+      });
+      expect(recorder.requests, isEmpty);
+    });
+
+    testWidgets('Check for updates sends one public handshake through Settings',
+        (tester) async {
+      final seeded =
+          (await tester.runAsync(() => _seedFolder(remember: true)))!;
+      final recorder = _Recorder();
+      await http.runWithClient(() async {
+        final c = _appController(seeded.tab);
+        await _pumpApp(tester, c, initialIndex: 4);
+        expect(recorder.requests, isEmpty);
+        final button = find.text('Check for updates');
+        await tester.ensureVisible(button);
+        await tester.tap(button);
+        await _pumpSeconds(tester, 2);
+        await _unmount(tester);
+      }, () => recorder);
+      expect(recorder.requests.single.url.path, endsWith('/handshake/'));
+      expect(recorder.requests.single.headers.containsKey('Authorization'),
+          isFalse);
+    });
+
+    testWidgets(
+        'first folder push preserves a colliding cloud ID, course and recovery copies',
+        (tester) async {
+      final seed = {
+        'notechondria.editor.local_cache':
+            jsonEncode({'courses': 'stale cloud cache'}),
+        'notechondria.editor.local_courses': jsonEncode([
+          {
+            'id': -5,
+            'client_course_id': 'local-5',
+            'title': 'Garden',
+            'is_local_course': true,
+            'is_owned': true,
+          }
+        ]),
+        'notechondria.editor.local_drafts': jsonEncode([
+          {
+            'id': -4,
+            'client_draft_id': 'local-4',
+            'title': 'Browser essay',
+            'is_local_draft': true,
+            'content': '# Browser essay\n\nA different note',
+            'metadata_json': jsonEncode({
+              'course_id': -5,
+              'pulled_from_cloud_note_id': 1,
+              'pulled_from_account': 'local-folder',
+              'is_cloud_copy': true,
+            }),
+          }
+        ]),
+        'notechondria.editor.local_trashed_drafts': jsonEncode([
+          {
+            'draft': {'title': 'Expired'},
+            'trashed_at': '2000-01-01T00:00:00Z',
+          }
+        ]),
+      };
+      final seeded = (await tester.runAsync(
+          () => _seedFolder(remember: true, pushed: false, prefs: seed)))!;
+      final recorder = await _inFolderZone(() async {
+        final c = _appController(seeded.tab);
+        await _pumpApp(tester, c);
+        expect(c.state, LocalFolderState.active);
+        expect(find.text('Folder note'), findsWidgets);
+        expect(find.text('Browser essay'), findsWidgets);
+        final client = app.HttpNotechondriaClient(
+            httpClient: c.httpClient, initialBaseUrl: _base);
+        final rows = (await client.listNotes(token: _token))['results'] as List;
+        expect(rows, hasLength(2));
+        expect(
+            rows.singleWhere((row) => row['title'] == 'Browser essay')['course']
+                ['title'],
+            'Garden');
+        expect(seeded.fs.paths.where((path) => path.startsWith('courses/')),
+            isNotEmpty);
+        expect(
+            seeded.fs.paths.where(
+                (path) => path.startsWith('notes/') && path.endsWith('.md')),
+            hasLength(2));
+        await _unmount(tester);
+      });
+      expect(recorder.requests, isEmpty);
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString('notechondria.editor.local_cache'),
+          seed['notechondria.editor.local_cache']);
+      expect(prefs.getString('notechondria.editor.local_drafts'), '[]');
+      expect(prefs.getString('notechondria.editor.local_courses'), '[]');
+      expect(prefs.getString('notechondria.editor.local_trashed_courses'),
+          contains('Garden'));
+      final trash = jsonDecode(
+          prefs.getString('notechondria.editor.local_trashed_drafts')!) as List;
+      expect(trash.single['draft']['title'], 'Browser essay');
+      expect(trash.single['trashed_at'], isNotEmpty);
+    });
+
+    testWidgets(
+        'folder mode never pushes browser data owned by a cloud account',
+        (tester) async {
+      final seed = {
+        'notechondria.editor.local_settings':
+            jsonEncode({'local_data_owner': 'alice'}),
+        'notechondria.editor.local_courses': jsonEncode([
+          {
+            'id': -2,
+            'is_local_course': true,
+            'title': 'Private course',
+          }
+        ]),
+        'notechondria.editor.local_drafts': jsonEncode([
+          {
+            'id': -1,
+            'title': 'Private draft',
+            'client_draft_id': 'owned',
+          }
+        ]),
+      };
+      final seeded = (await tester.runAsync(
+          () => _seedFolder(remember: true, pushed: false, prefs: seed)))!;
+      final recorder = await _inFolderZone(() async {
+        final c = _appController(seeded.tab);
+        await _pumpApp(tester, c);
+        expect(find.text('Folder note'), findsWidgets);
+        expect(find.text('Private draft'), findsNothing);
+        expect(seeded.fs.paths.where((path) => path.startsWith('courses/')),
+            isEmpty);
+        expect(
+            seeded.fs.paths.where(
+                (path) => path.startsWith('notes/') && path.endsWith('.md')),
+            hasLength(1));
+        await _unmount(tester);
+      });
+      expect(recorder.requests, isEmpty);
+    });
+
+    for (final disconnect in [true, false]) {
+      testWidgets(
+          'deep-link edit with disconnect=$disconnect keeps pending text, no network',
+          (tester) async {
+        final seeded =
+            (await tester.runAsync(() => _seedFolder(remember: true)))!;
+        app.bootInitialFragment = '/notes/${seeded.uuid}';
+        addTearDown(() => app.bootInitialFragment = '');
+        final recorder = await _inFolderZone(() async {
+          final c = _appController(seeded.tab);
+          await _pumpApp(tester, c);
+          final bookmark = find.descendant(
+              of: find.byType(Dialog),
+              matching: find.byType(KnowledgeBookmarkButton));
+          final library =
+              tester.widget<KnowledgeBookmarkButton>(bookmark).library;
+          await tester.tap(bookmark);
+          await tester.pump();
+          await tester.enterText(
+              find.byKey(const Key('editor-body')), 'Pending text');
+          if (disconnect) {
+            final other = seeded.tab.hub.open();
+            other.post({'op': 'disconnect', 'folder_id': c.record!.folderId});
+            await tester.pump();
+            other.close();
+            expect(c.state, LocalFolderState.disconnected);
+          }
+          await tester.tap(find.byKey(const Key('editor-close')));
+          await _pumpSeconds(tester, 2);
+          expect(find.byKey(const Key('editor-body')), findsNothing);
+          expect(library.bookmarks.single['uuid'], seeded.uuid);
+          final hex = seeded.uuid.replaceAll('-', '');
+          final text = seeded.fs.textOf('notes/$hex.md')!;
+          if (disconnect) {
+            expect(text, contains('Body from the folder'));
+            final prefs = await SharedPreferences.getInstance();
+            expect(prefs.getString('notechondria.editor.local_drafts'),
+                contains('Pending text'));
+          } else {
+            expect(text, contains('Pending text'));
+            expect(
+                seeded.fs.textOf('history/$hex/index.json'), contains('quit'));
+          }
+          await _unmount(tester);
+        });
+        expect(recorder.requests, isEmpty);
+      });
+    }
+
+    testWidgets(
+        'phone version history retries, previews and restores only on confirmation',
+        (tester) async {
+      final seeded =
+          (await tester.runAsync(() => _seedFolder(remember: true)))!;
+      app.bootInitialFragment = '/notes/${seeded.uuid}';
+      addTearDown(() => app.bootInitialFragment = '');
+      final recorder = await _inFolderZone(() async {
+        final c = _appController(seeded.tab);
+        await _pumpApp(tester, c);
+        tester.view.physicalSize = const Size(320, 680);
+        await tester.pumpAndSettle();
+        final body = find.byKey(const Key('editor-body'));
+        final l = AppLocalizations.of(tester.element(body));
+        final client = app.HttpNotechondriaClient(
+            httpClient: c.httpClient, initialBaseUrl: _base);
+        final note = await client.getNoteByUuid(seeded.uuid, token: _token);
+        final version = await client.snapshotNote(_token, note['id'] as int);
+        final row = find.byKey(ValueKey("editor-version-${version['id']}"));
+        await tester.enterText(body, 'Another revision');
+        await tester.tap(find.byKey(const Key('editor-save')));
+        await tester.pumpAndSettle();
+        seeded.fs.failNext(FolderErrorKind.other,
+            operation: 'read', pathPrefix: 'history/');
+        await tester.tap(find.byTooltip(l.noteMoreActions));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(l.noteMetaVersionHistory));
+        await tester.pumpAndSettle();
+        expect(find.text(l.noteMetaDetails), findsOneWidget);
+        await tester.tap(find.text(l.commonRetry));
+        await tester.pumpAndSettle();
+        await tester.tap(row);
+        await tester.pumpAndSettle();
+        expect(find.byType(NoteConflictDiffView), findsOneWidget);
+        await tester.tap(find.text(l.commonCancel).last);
+        await tester.pumpAndSettle();
+        final path = 'notes/${seeded.uuid.replaceAll('-', '')}.md';
+        expect(seeded.fs.textOf(path), contains('Another revision'));
+        await tester.tap(row);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(l.commonRestore));
+        await tester.pumpAndSettle();
+        expect(tester.widget<TextField>(body).controller!.text,
+            contains('Body from the folder'));
+        expect(seeded.fs.textOf(path), isNot(contains('Another revision')));
+        await _unmount(tester);
+      });
+      expect(recorder.requests, isEmpty);
+    });
+
+    testWidgets('a folder write from another tab refreshes the library once',
+        (tester) async {
+      final seeded =
+          (await tester.runAsync(() => _seedFolder(remember: true)))!;
+      final recorder = await _inFolderZone(() async {
+        final c = _appController(seeded.tab);
+        await _pumpApp(tester, c);
+        final path = 'notes/${seeded.uuid.replaceAll('-', '')}.md';
+        final before = (await _logs())
+            .where((l) => l.contains('Folder data loaded:'))
+            .length;
+        await seeded.fs.writeText(
+            path,
+            seeded.fs
+                .textOf(path)!
+                .replaceAll('Folder note', 'From another tab'));
+        final other = seeded.tab.hub.open();
+        other.post({
+          'op': 'write',
+          'op_id': 'updated',
+          'folder_id': c.record!.folderId,
+          'paths': [path]
+        });
+        await _pumpSeconds(tester, 3);
+        other.close();
+        expect(find.text('From another tab'), findsWidgets);
+        expect(
+            (await _logs())
+                .where((l) => l.contains('Folder data loaded:'))
+                .length,
+            before + 1);
+        await _unmount(tester);
+      });
+      expect(recorder.requests, isEmpty);
     });
 
     for (final pending in ['needsPick', 'needsPermission']) {

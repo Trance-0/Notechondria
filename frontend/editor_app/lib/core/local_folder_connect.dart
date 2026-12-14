@@ -41,6 +41,12 @@ final RegExp _folderLogSource =
 extension _AppShellLocalFolderX on _AppShellState {
   LocalFolderController? get _folder => widget.localFolder;
 
+  String get _destination =>
+      inFolderMode ? 'the connected folder' : 'the cloud';
+  String get _sessionHint => inFolderMode
+      ? 'Reconnect the folder in Settings and try again.'
+      : 'Open Settings and sign in to sync with your account.';
+
   /// Folder mode with the folder waiting for Reconnect or Choose again
   /// (2.9 step 4, 6.3): the reconnect view replaces the shell.
   bool get _folderPending {
@@ -72,10 +78,12 @@ extension _AppShellLocalFolderX on _AppShellState {
         message: message,
       );
     };
+    folder.onExternalChange = _loadInitialData;
     folder.addListener(_onLocalFolderChanged);
   }
 
   void _detachLocalFolder() {
+    _folder?.onExternalChange = null;
     _folder?.removeListener(_onLocalFolderChanged);
     if (identical(_EditorFolder.current, _folder)) {
       _EditorFolder.current = null;
@@ -164,6 +172,7 @@ extension _AppShellLocalFolderX on _AppShellState {
         for (final f in files.values) '${f.path}:${f.size}:${f.lastModified}',
       ].join('|');
     }
+
     final before = fingerprint();
     final result = await folder.rescan();
     if (result == null || !mounted || fingerprint() == before) return;
@@ -241,7 +250,8 @@ extension _AppShellLocalFolderX on _AppShellState {
     _folderSession.starting = true;
     try {
       final prefs = await SharedPreferences.getInstance();
-      final firstStart = prefs.getString(_kFolderPushedKey) != record.folderId;
+      final firstStart = canMoveBrowserDataToFolder &&
+          prefs.getString(_kFolderPushedKey) != record.folderId;
       final drafts = _localDrafts.length;
       final courses = _localCourses.length;
       if (firstStart) {
@@ -296,7 +306,9 @@ extension _AppShellLocalFolderX on _AppShellState {
   /// The reconnect view in place of the shell while the folder is pending.
   Widget? _folderGateView() {
     final folder = _folder;
-    if (folder == null || !_folderPending) return null;
+    if (folder == null ||
+        !_folderPending ||
+        _profile?['is_local_folder'] == true) return null;
     return Scaffold(
       body: SafeArea(
         child: SingleChildScrollView(
@@ -316,8 +328,17 @@ extension _AppShellLocalFolderX on _AppShellState {
     if (folder == null || !folder.platform.isWeb) return child;
     return Column(
       children: [
-        Material(child: LocalFolderChangeBanner(controller: folder)),
-        Expanded(child: child),
+        if (inFolderMode || !_signedIn)
+          Material(child: LocalFolderChangeBanner(controller: folder)),
+        if (inFolderMode && _profile?['is_local_folder'] == true)
+          Material(
+            child: LocalFolderSessionBanner(
+              controller: folder,
+              onUseBrowserLocal: disconnectFolder,
+              onOpened: () => _startFolderSession(restore: true),
+            ),
+          ),
+        Expanded(key: const Key('editor-workspace'), child: child),
       ],
     );
   }
@@ -337,15 +358,18 @@ extension _AppShellLocalFolderX on _AppShellState {
   /// cloud session that took precedence it repeats the 2.10 rule 2 line.
   Widget? _folderStatusCard() {
     final folder = _folder;
-    if (folder == null || (!inFolderMode && !folder.cloudSessionWins)) {
+    if (folder == null ||
+        !(inFolderMode ||
+            folder.cloudSessionWins ||
+            (folder.connectedElsewhere != null && _signedIn))) {
       return null;
     }
     return LocalFolderStatusCard(
       controller: folder,
       onDisconnect: inFolderMode ? disconnectFolder : null,
-      cloudApiBaseUrl: _localSettings['api_base_url']?.toString() ??
-          _defaultApiBaseUrl(),
-      cloudUser: folder.cloudSessionWins ? _cloudUserLabel : null,
+      cloudApiBaseUrl:
+          _localSettings['api_base_url']?.toString() ?? _defaultApiBaseUrl(),
+      cloudUser: _signedIn && !inFolderMode ? _cloudUserLabel : null,
     );
   }
 
@@ -367,14 +391,18 @@ extension _AppShellLocalFolderX on _AppShellState {
   /// signed-out reload that follows cannot write a folder row to
   /// `local_cache` (2.7, 202-N9). A cloud logout keeps its old behavior.
   void _clearFolderSessionFields() {
-    if (!inFolderMode) return;
-    _frontPage = Map<String, dynamic>.from(
-        _localCache['front_page'] as Map? ?? const {});
-    _courses = (_localCache['courses'] as List<dynamic>? ?? const [])
-        .map((item) =>
-            decorateRemoteCourse(Map<String, dynamic>.from(item as Map)))
-        .toList(growable: false);
-    _courseNotes = const [];
+    if (inFolderMode && _localCache['courses'] is List) {
+      _hydrateBrowserCache();
+    } else {
+      _courses = const [];
+    }
+    _learnerSearchQuery = '';
+    _learnerSearchScope = 'personal';
+    _knowledgeTab = KnowledgeTab.feed;
+    _selectedCategoryId = null;
+    _uncategorizedSelected = false;
+    _listGeneration++;
+    _isLoadingMoreNotes = false;
     _learnerNotes = const [];
     _selectedNote = null;
     _selectedCourse = null;

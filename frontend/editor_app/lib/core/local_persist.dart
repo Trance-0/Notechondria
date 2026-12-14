@@ -12,15 +12,11 @@ extension _AppShellLocalPersistX on _AppShellState {
   // `AppShellLocalPersistMixin` (notechondria_shared 0.1.78). Call
   // sites use the public `persistLocalSettings()` / etc. names now.
 
-  /// App-specific cache snapshot — editor includes `front_page` +
-  /// `courses` in its cache bucket. Stays in this file because the
-  /// shape diverges from planner / portal.
   Future<void> _persistLocalCache() async {
     // Folder payloads stay out of localStorage (local folder 2.7).
     if (inFolderMode) return;
     _localCache = {
       ..._localCache,
-      'front_page': _frontPage ?? const <String, dynamic>{},
       'courses': _courses,
       'updated_at': DateTime.now().toUtc().toIso8601String(),
     };

@@ -1,6 +1,9 @@
 import 'package:flutter/widgets.dart';
 
 import '../components/debug_log.dart';
+import '../http/http_client_internals_mixin.dart';
+import '../knowledge/knowledge_library.dart';
+import '../settings/github_course_sync.dart';
 import '../local_folder/folder_messages.dart';
 import '../local_folder/local_folder_boot.dart' show StorageMode;
 import '../local_folder/local_folder_controller.dart';
@@ -134,6 +137,43 @@ mixin AppShellSessionMixin<W extends StatefulWidget> on State<W> {
   /// Whether this app answers its requests from a local folder (2.8).
   bool get inFolderMode => localFolder?.storageMode == StorageMode.folder;
 
+  bool get canMoveBrowserDataToFolder =>
+      (localSettings['local_data_owner'] ?? '').toString().trim().isEmpty &&
+      (localSettings['foreign_local_data_owner'] ?? '')
+          .toString()
+          .trim()
+          .isEmpty;
+
+  KnowledgeLibrary get knowledgeLibrary => KnowledgeLibrary.forSession(
+        app: logAppTag.toLowerCase(),
+        token: token,
+        profile: profile,
+        client: authClient,
+        apiBaseUrl: localSettings['api_base_url']?.toString(),
+        offline: localSettings['offline_mode'] == true,
+        folder: localFolder,
+      );
+
+  Widget Function()? githubCourseSyncBuilder(
+    List<Map<String, dynamic>> courses,
+  ) {
+    final client = authClient;
+    final credential = token;
+    if (inFolderMode ||
+        localSettings['offline_mode'] == true ||
+        credential == null ||
+        credential.isEmpty ||
+        client is! HttpClientInternalsMixin) return null;
+    return () => GithubCourseSync(
+          client: client as HttpClientInternalsMixin,
+          token: credential,
+          courses: courses,
+          reload: () async {
+            if (mounted) await loadInitialData();
+          },
+        );
+  }
+
   /// The 9.1 gate for a control whose route is cloud-only or arrives in a
   /// later phase: [value] in browser-local and cloud mode, null in folder
   /// mode, so the settings pages hide or disable the control.
@@ -208,61 +248,15 @@ mixin AppShellSessionMixin<W extends StatefulWidget> on State<W> {
   Future<void> applyAuthPayload(Map<String, dynamic> payload) async {
     final token = payload['token']?.toString() ?? '';
     final user = Map<String, dynamic>.from(payload['user'] as Map? ?? {});
-    // Diagnostic breadcrumb (since 0.1.117): record what the backend
-    // actually returned in the auth payload so the operator can
-    // confirm post-OAuth provisioning succeeded without having to
-    // inspect the network panel. The token is truncated to a
-    // prefix-suffix tuple so a captured log line never carries the
-    // full bearer credential — enough to tell the JWT/Bearer/DRF
-    // scheme apart and correlate against backend logs.
-    final tokenLen = token.length;
-    final tokenPreview = tokenLen <= 18
-        ? token // short DRF hex - safe to log in full
-        : '${token.substring(0, 12)}…${token.substring(tokenLen - 6)}';
-    final tokenScheme = token.startsWith('eyJ')
-        ? 'JWT (Bearer)'
-        : token.startsWith('ntc_')
-            ? 'API key (Bearer)'
-            : tokenLen == 40
-                ? 'DRF authtoken hex (Token)'
-                : 'unknown shape';
-    final payloadKeys = payload.keys.toList(growable: false)..sort();
-    final userFields = user.entries
-        .where((e) => e.key != 'image_url') // skip long URLs
-        .map((e) {
-      final v = e.value;
-      String preview;
-      if (v == null) {
-        preview = 'null';
-      } else if (v is String) {
-        preview = v.length > 60 ? '"${v.substring(0, 60)}…"' : '"$v"';
-      } else if (v is bool || v is num) {
-        preview = v.toString();
-      } else if (v is Map) {
-        preview = 'Map(${v.length} key${v.length == 1 ? "" : "s"})';
-      } else if (v is List) {
-        preview = 'List(${v.length})';
-      } else {
-        preview = v.runtimeType.toString();
-      }
-      return '${e.key}=$preview';
-    }).join(', ');
-    log(
-      level: DebugLogLevel.debug,
-      source: '$logAppTag.Auth/applyAuthPayload.captured',
-      message: 'Auth payload received: '
-          '$logAppTag.Auth/applyAuthPayload.captured — '
-          'token=$tokenPreview (len=$tokenLen, scheme=$tokenScheme); '
-          'payload keys=[${payloadKeys.join(", ")}]; '
-          'user fields={$userFields}.',
-    );
     Map<String, dynamic> serverSettings;
     try {
       serverSettings = await authClient.getSettings(token);
-      final localUpdated =
-          _parseUpdatedAt(localSettings['updated_at']?.toString());
+      final localUpdated = _parseUpdatedAt(
+        localSettings['updated_at']?.toString(),
+      );
       final serverUpdated = _parseUpdatedAt(
-          serverSettings['app_settings_updated_at']?.toString());
+        serverSettings['app_settings_updated_at']?.toString(),
+      );
       if (localUpdated.isAfter(serverUpdated)) {
         // Local app-settings are newer — push them up so the
         // server's copy reflects the user's most recent client-side
@@ -329,8 +323,9 @@ mixin AppShellSessionMixin<W extends StatefulWidget> on State<W> {
     // cloud sign-in does not treat this browser's data as foreign.
     final isFolder = user['is_local_folder'] == true;
     if (!isFolder) await persistSession(token, user);
-    final foreignLocalData =
-        isFolder ? false : await _reconcileLocalDataOwner(user);
+    final foreignLocalData = isFolder
+        ? !canMoveBrowserDataToFolder
+        : await _reconcileLocalDataOwner(user);
     await applyLocalAppSettings({
       'theme_preset': serverSettings['theme_preset']?.toString() ??
           localSettings['theme_preset'],
@@ -375,15 +370,19 @@ mixin AppShellSessionMixin<W extends StatefulWidget> on State<W> {
       level: DebugLogLevel.info,
       source: '$logAppTag.Auth/applyAuthPayload',
       message: 'Session established: $logAppTag.Auth/applyAuthPayload — '
-          'authenticated as $displayName.',
+          'profile loaded.',
     );
     if (mounted) {
       final name = localFolder?.folderName ?? '';
-      showMessage(!isFolder
-          ? 'Signed in as $displayName.'
-          : scrubSessionSentinels(payload['folder_session'] == 'restore'
-              ? LocalFolderMessages.folderSessionRestored(name)
-              : LocalFolderMessages.folderSessionStarted(name)));
+      showMessage(
+        !isFolder
+            ? 'Signed in as $displayName.'
+            : scrubSessionSentinels(
+                payload['folder_session'] == 'restore'
+                    ? LocalFolderMessages.folderSessionRestored(name)
+                    : LocalFolderMessages.folderSessionStarted(name),
+              ),
+      );
     }
   }
 
@@ -412,8 +411,9 @@ mixin AppShellSessionMixin<W extends StatefulWidget> on State<W> {
       await folder.disconnect(clearSession: clearSession);
     }
     await loadInitialData();
-    final message =
-        scrubSessionSentinels(LocalFolderMessages.folderDisconnected(name));
+    final message = scrubSessionSentinels(
+      LocalFolderMessages.folderDisconnected(name),
+    );
     log(
       level: DebugLogLevel.info,
       source: 'Shared.LocalFolder/disconnect',
@@ -455,9 +455,7 @@ mixin AppShellSessionMixin<W extends StatefulWidget> on State<W> {
     refreshState();
     await clearPersistedSession();
     await loadInitialData();
-    showMessage(
-      'Signed out: $logAppTag.Auth/logout — local session cleared.',
-    );
+    showMessage('Signed out: $logAppTag.Auth/logout — local session cleared.');
     log(
       level: DebugLogLevel.info,
       source: '$logAppTag.Auth/logout',
@@ -483,8 +481,10 @@ mixin AppShellSessionMixin<W extends StatefulWidget> on State<W> {
     final username = user['username']?.toString() ?? '';
     if (username.isEmpty) return false;
     final recorded = localSettings['local_data_owner']?.toString();
-    final decision =
-        resolveLocalDataOwner(recordedOwner: recorded, currentUser: username);
+    final decision = resolveLocalDataOwner(
+      recordedOwner: recorded,
+      currentUser: username,
+    );
     switch (decision.status) {
       case LocalDataOwnership.claimed:
       case LocalDataOwnership.sameUser:
@@ -525,5 +525,4 @@ mixin AppShellSessionMixin<W extends StatefulWidget> on State<W> {
         return true;
     }
   }
-
 }

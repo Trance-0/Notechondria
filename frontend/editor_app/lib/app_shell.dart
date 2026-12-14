@@ -12,9 +12,9 @@ class NotechondriaApp extends StatefulWidget {
   const NotechondriaApp({
     super.key,
     this.client,
-    this.initialIndex = 0,
+    this.initialIndex = 1,
     this.title = 'Notechondria',
-    this.visibleIndices = const <int>[0, 1, 2, 3, 4],
+    this.visibleIndices = const <int>[1, 4],
     this.localFolder,
   });
 
@@ -94,14 +94,16 @@ class _NotechondriaAppState extends State<NotechondriaApp> {
       supportedLocales: AppLocalizations.supportedLocales,
       themeMode: _themeMode,
       theme: ThemeData(
+        fontFamilyFallback: const ['Notechondria CJK'],
         useMaterial3: true,
         colorScheme: ColorScheme.fromSeed(
           seedColor: seedColor,
           brightness: Brightness.light,
         ),
-        scaffoldBackgroundColor: const Color(0xFFFAF8F1),
+        scaffoldBackgroundColor: const Color(0xFFF5F7F8),
       ),
       darkTheme: ThemeData(
+        fontFamilyFallback: const ['Notechondria CJK'],
         useMaterial3: true,
         colorScheme: ColorScheme.fromSeed(
           seedColor: seedColor,
@@ -128,9 +130,9 @@ class AppShell extends StatefulWidget {
     required this.client,
     this.onThemeChanged,
     this.onLocaleChanged,
-    this.initialIndex = 0,
+    this.initialIndex = 1,
     this.appTitle = 'Notechondria',
-    this.visibleIndices = const <int>[0, 1, 2, 3, 4],
+    this.visibleIndices = const <int>[1, 4],
     this.localFolder,
   });
 
@@ -299,7 +301,12 @@ class _AppShellState extends State<AppShell>
   // ---------------------------------------------------------------------------
   // State
   // ---------------------------------------------------------------------------
-  int _selectedIndex = 0;
+  int _selectedIndex = 1;
+  KnowledgeTab _knowledgeTab = KnowledgeTab.feed;
+  int _listGeneration = 0;
+  bool _openingNote = false;
+  bool _syncing = false;
+  String? _sessionRestoreWarning;
   bool _isLoading = true;
   bool _showSplash = true;
   String? _errorMessage;
@@ -310,7 +317,6 @@ class _AppShellState extends State<AppShell>
   String? _token;
   Map<String, dynamic>? _profile;
   Map<String, dynamic>? _settings;
-  Map<String, dynamic>? _frontPage;
   // True once /auth/casdoor/config/ has confirmed CASDOOR_* env vars
   // are set on the backend (`{configured: true}`). Probed once at
   // boot, then read by `build_helpers.dart` to decide whether to
@@ -326,7 +332,6 @@ class _AppShellState extends State<AppShell>
   String? _casdoorOrgLoginUrl;
   List<Map<String, dynamic>> _courses = const [];
   List<Map<String, dynamic>> _localCourses = const [];
-  List<Map<String, dynamic>> _courseNotes = const [];
   List<Map<String, dynamic>> _learnerNotes = const [];
   List<Map<String, dynamic>> _localDrafts = const [];
   List<Map<String, dynamic>> _deletedNotes = const [];
@@ -378,54 +383,26 @@ class _AppShellState extends State<AppShell>
   /// included. This flag separates the two.
   bool _uncategorizedSelected = false;
 
-  /// Dedupe-key for the sidebar pin diagnostic so we don't spam the debug
-  /// log with one warning per rebuild. Re-emit only when the category set
-  /// composition (id/title/is_default tuple) changes. Lives on the State
-  /// because the build_helpers extension can't declare instance fields.
-  String? _lastSidebarPinDiagnosticKey;
-
   HttpNotechondriaClient? get _httpClient =>
       widget.client is HttpNotechondriaClient
           ? widget.client as HttpNotechondriaClient
           : null;
 
-  static const List<String> _titles = [
-    'Front Page',
-    'Notes',
-    'Course View',
-    'Activity View',
-    'Settings',
-  ];
-
-  List<int> get _visibleIndices {
-    final visible = widget.visibleIndices
-        .where((index) => index >= 0 && index < _titles.length)
-        .toList(growable: false);
-    return visible.isEmpty
-        ? List<int>.generate(_titles.length, (i) => i)
-        : visible;
-  }
-
-  // Unique URL per full-screen tab (0.1.186). Note deep links keep their
-  // richer `#/notes/<uuid>` form; a bare tab path never clobbers one
-  // (replaceState only fires on explicit tab switches).
-  static const List<String> _tabPaths = [
-    '/',
-    '/notes',
-    '/courses',
-    '/activity',
-    '/settings',
-  ];
+  // Preserve historical shell indices used by callers and launch URLs.
+  String get _libraryPath =>
+      _knowledgeTab == KnowledgeTab.feed ? '/notes' : '/${_knowledgeTab.name}';
 
   void _selectActualIndex(int index) {
-    setState(() {
-      _selectedIndex = index;
-    });
+    setState(() => _selectedIndex = index);
     url_strategy.browserReplaceState(
-        '#${_tabPaths[index.clamp(0, _tabPaths.length - 1)]}');
+      _editorLink(index == 4 ? '/settings' : _libraryPath),
+    );
   }
 
-  bool _showWidePageHeader(int index) => false;
+  void _changeKnowledgeTab(KnowledgeTab tab) {
+    _knowledgeTab = tab;
+    url_strategy.browserReplaceState(_editorLink(_libraryPath));
+  }
 
   /// All categories visible in the sidebar.
   ///
@@ -439,24 +416,8 @@ class _AppShellState extends State<AppShell>
   /// repopulates `_courses` from the public-feed response, so signed-
   /// out users still get a sensible catalog.
   List<Map<String, dynamic>> get _allCategories {
-    // 0.1.182: order the real categories by the user's most recent
-    // activity (last opened, else the newest note's edit) so a freshly
-    // created project surfaces at the top instead of being buried by
-    // the server's static sort order.
-    DateTime? recency(Map<String, dynamic> course) {
-      final opened =
-          DateTime.tryParse(course['last_opened_at']?.toString() ?? '');
-      final recent = course['recent_notes'];
-      DateTime? noteEdit;
-      if (recent is List && recent.isNotEmpty && recent.first is Map) {
-        noteEdit = DateTime.tryParse(
-            (recent.first as Map)['last_edit']?.toString() ?? '');
-      }
-      if (opened == null) return noteEdit;
-      if (noteEdit == null) return opened;
-      return opened.isAfter(noteEdit) ? opened : noteEdit;
-    }
-
+    // Keep an explicit drag order. Re-sorting by last edit at build time
+    // undid the order the user had just saved.
     // 0.1.184: the sidebar lists only the user's OWN workspace — local
     // courses plus cloud courses they own or actively subscribe to. The
     // course list endpoint returns the whole public catalog, and listing
@@ -465,22 +426,11 @@ class _AppShellState extends State<AppShell>
     // courses stays in the Course view; new users see just the Inbox
     // folder until they create or subscribe to something.
     final rows = [
-      ..._localCourses,
+      if (!_hideBrowserData) ..._localCourses,
       ..._courses.where((course) =>
           course['is_owned'] == true || course['is_subscribed'] == true),
     ];
-    rows.sort((a, b) {
-      final at = recency(a);
-      final bt = recency(b);
-      if (at == null && bt == null) return 0;
-      if (at == null) return 1;
-      if (bt == null) return -1;
-      return bt.compareTo(at);
-    });
-    return [
-      buildUncategorizedFolder(),
-      ...rows,
-    ];
+    return [buildUncategorizedFolder(), ...rows];
   }
 
   // ---------------------------------------------------------------------------
@@ -498,17 +448,12 @@ class _AppShellState extends State<AppShell>
     return parseNoteUuidFromFragment(Uri.base.fragment);
   }
 
-  void _pushNoteUrl(String? noteUuid) {
-    final base = Uri.base.removeFragment();
-    final newUrl = noteUuid != null ? '$base#/notes/$noteUuid' : '$base#/';
-    url_strategy.browserPushState(newUrl);
-  }
+  String _noteUrl(String? uuid) =>
+      _editorLink(uuid == null ? _libraryPath : '/notes/$uuid');
 
-  void _replaceNoteUrl(String? noteUuid) {
-    final base = Uri.base.removeFragment();
-    final newUrl = noteUuid != null ? '$base#/notes/$noteUuid' : '$base#/';
-    url_strategy.browserReplaceState(newUrl);
-  }
+  void _pushNoteUrl(String? uuid) => url_strategy.browserPushState(_noteUrl(uuid));
+
+  void _replaceNoteUrl(String? uuid) => url_strategy.browserReplaceState(_noteUrl(uuid));
 
   // ---------------------------------------------------------------------------
   // Lifecycle
@@ -516,18 +461,17 @@ class _AppShellState extends State<AppShell>
   @override
   void initState() {
     super.initState();
-    var initial = widget.initialIndex;
-    // Cold-start tab deep link (`#/courses` etc.); `#/notes/<uuid>` note
-    // links are handled separately by _parseNoteUuidFromUrl.
-    final fragment = Uri.base.fragment;
-    final tabFromUrl = _tabPaths.indexOf(
-        fragment.startsWith('/') ? fragment : '/$fragment');
-    if (tabFromUrl > 0) {
-      initial = tabFromUrl;
-    }
-    final clamped = initial.clamp(0, _titles.length - 1);
-    _selectedIndex =
-        _visibleIndices.contains(clamped) ? clamped : _visibleIndices.first;
+    final fragment = bootInitialFragment.isNotEmpty
+        ? bootInitialFragment
+        : Uri.base.fragment;
+    final path = fragment.replaceFirst(RegExp(r'^/?'), '').split('?').first;
+    _knowledgeTab = KnowledgeTab.values.firstWhere(
+      (tab) => tab.name == path,
+      orElse: () => KnowledgeTab.feed,
+    );
+    final settings =
+        path == 'settings' || (path.isEmpty && widget.initialIndex == 4);
+    _selectedIndex = settings && widget.visibleIndices.contains(4) ? 4 : 1;
     // Route the HTTP client's per-request DEBUG logs into the shared
     // DebugLogController so the user can see every request/response
     // pair in the Debug log card. Level is picked per-status by the
@@ -578,7 +522,6 @@ class _AppShellState extends State<AppShell>
   //   maintenance_actions.dart    sync-now / clear / template reset
   //   note_crud.dart              create / save / import / export
   //   note_loading.dart           learner list + course/note select
-  //   note_sessions.dart          cloud note-session tracking
   //   settings_actions.dart       settings panel + avatar upload
   //   settings_helpers.dart       app_settings payload helpers
   //
@@ -634,8 +577,7 @@ class _AppShellState extends State<AppShell>
     return scaffold;
   }
 
-  // Build helpers (`_buildCompactScaffold`,
-  // `_buildDrawerCategoryRow`, `_buildWideScaffold`,
+  // Build helpers (`_buildCompactScaffold`, `_sidebar`, `_buildWideScaffold`,
   // `_buildBody`, `_buildPage`) live in `core/build_helpers.dart`
   // as an extension on `_AppShellState` so this file stays closer
   // to the AGENTS.md \u00a71.5 1000-line cap. `build()` itself
@@ -658,6 +600,7 @@ class _CreateCategoryDialogState extends State<_CreateCategoryDialog> {
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
     return AlertDialog(
+      scrollable: true,
       title: Text(l10n.navNewCategory),
       content: Column(
         mainAxisSize: MainAxisSize.min,
@@ -753,6 +696,7 @@ class _EditCategoryDialogState extends State<_EditCategoryDialog> {
     final l10n = AppLocalizations.of(context);
     final isOwned = widget.isOwned;
     return AlertDialog(
+      scrollable: true,
       title: Text(
           isOwned ? l10n.categoryEditTitle : l10n.categorySubscribedTitle),
       content: Column(

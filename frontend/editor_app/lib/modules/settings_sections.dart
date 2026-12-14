@@ -69,14 +69,12 @@ class _ApiKeySectionState extends State<_ApiKeySection> {
       });
     } catch (error) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            AppLocalizations.of(context).apiKeyRotateFailed(
-              error.toString().replaceFirst('Exception: ', ''),
-            ),
-          ),
-        ),
+      showCopyableSnackBar(
+        context,
+        AppLocalizations.of(
+          context,
+        ).apiKeyRotateFailed(describeRequestFailure(error)),
+        isError: true,
       );
     } finally {
       if (mounted) setState(() => _rotating = false);
@@ -89,22 +87,24 @@ class _ApiKeySectionState extends State<_ApiKeySection> {
 
   Future<void> _copyPlaintext() async {
     if (_plaintextKey == null) return;
-    await Clipboard.setData(ClipboardData(text: _plaintextKey!));
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(AppLocalizations.of(context).apiKeyCopied)),
-    );
+    await _copy(_plaintextKey!, AppLocalizations.of(context).apiKeyCopied);
   }
 
   Future<void> _copyMcpEndpoint() async {
     final endpoint = _mcpEndpoint();
     if (endpoint.isEmpty) return;
-    await Clipboard.setData(ClipboardData(text: endpoint));
+    await _copy(endpoint, AppLocalizations.of(context).apiKeyMcpEndpointCopied);
+  }
+
+  Future<void> _copy(String value, String success) async {
+    final failure = await writeMessageToClipboard(value);
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(AppLocalizations.of(context).apiKeyMcpEndpointCopied),
-      ),
+    showCopyableSnackBar(
+      context,
+      failure == null
+          ? success
+          : AppLocalizations.of(context).feedbackCopyFailed(failure),
+      isError: failure != null,
     );
   }
 

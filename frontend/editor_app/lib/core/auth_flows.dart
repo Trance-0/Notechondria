@@ -26,6 +26,15 @@ String? parseNoteUuidFromFragment(String fragment) {
   return match?.group(1);
 }
 
+/// Copy only the application path and route. OAuth callbacks and signed
+/// query parameters must never be forwarded with a shared note.
+String _editorLink(String route) {
+  final page = Uri.base;
+  final origin =
+      page.scheme == 'https' || page.scheme == 'http' ? page.origin : '';
+  return '$origin${page.path}#$route';
+}
+
 /// Deep-link + session-restore helpers that are editor-specific and
 /// thus don't live in `AppShellOAuthMixin` (which covers the generic
 /// `launchOAuth` / `handleOAuthCallback` flows shared across apps).
@@ -51,11 +60,12 @@ extension _AppShellAuthFlowsX on _AppShellState {
       if (mounted) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (!mounted) return;
-          _showNoteDialogForDeepLink(detail);
+          unawaited(_presentNote(detail, edit: _canEdit(detail)));
         });
       }
     } catch (error) {
-      final raw = error.toString().replaceFirst('Exception: ', '');
+      final raw =
+          redactLogText(error.toString().replaceFirst('Exception: ', ''));
       final lower = raw.toLowerCase();
       // If the note exists but is private to another user, the backend
       // returns 403. Surface a sign-in prompt instead of the raw
@@ -112,57 +122,6 @@ extension _AppShellAuthFlowsX on _AppShellState {
     );
   }
 
-  void _showNoteDialogForDeepLink(Map<String, dynamic> detail) {
-    final canEdit = detail['can_edit'] == true;
-    if (canEdit) {
-      // Owner: open in editor.
-      showDialog<void>(
-        context: context,
-        barrierDismissible: false,
-        builder: (context) => _NoteEditorDialog(
-          note: detail,
-          courses: [..._localCourses, ..._courses],
-          editorMode: _settings?['editor_mode']?.toString() ?? 'P',
-          onSave: _saveNote,
-          onSnapshot: _snapshotNote,
-          onGetHistory: _getNoteHistory,
-          onRestoreVersion: _restoreNoteVersion,
-          onLogEvent: ({
-            required source,
-            required message,
-            level = DebugLogLevel.info,
-            durationMs,
-          }) =>
-              log(
-            source: source,
-            message: message,
-            level: level,
-            durationMs: durationMs,
-          ),
-          onUploadAttachment: _uploadNoteAttachment,
-          onUploadCover: _token != null
-              ? (noteId, file) =>
-                  widget.client.uploadNoteCoverImage(_token!, noteId, file)
-              : null,
-          onDeleteCover: _token != null
-              ? (noteId) => widget.client.deleteNoteCoverImage(_token!, noteId)
-              : null,
-        ),
-      );
-    } else {
-      // Non-owner: read-only viewer.
-      showDialog<void>(
-        context: context,
-        builder: (context) => _NoteViewerDialog(
-          note: detail,
-          onEdit: null,
-          onExport: () => _exportNote(detail),
-          onDelete: null,
-        ),
-      );
-    }
-  }
-
   /// Restores a persisted auth session if one exists. Validates the
   /// token against the backend via `/auth/session/`; if the token is
   /// stale the persisted session is cleared.
@@ -170,32 +129,32 @@ extension _AppShellAuthFlowsX on _AppShellState {
   /// Returns what happened, for the `Editor.Startup/session_restore` log
   /// record (0.1.199). It never contains the token or the profile.
   Future<String> _restoreSession() async {
+    _sessionRestoreWarning = null;
     final session = await _LocalAppStore.loadSession();
     if (session == null) return 'no saved session';
     final token = session['token']?.toString() ?? '';
     if (token.isEmpty) return 'no saved session';
+    late final Map<String, dynamic> check;
     try {
-      final check = await widget.client.checkSession(token);
-      if (check['authenticated'] == true) {
-        await applyAuthPayload(check);
-        return 'saved session validated';
-      }
-    } on BackendStartupTimeout catch (error) {
-      // A startup timeout says nothing about the token; clearing the
-      // session would sign the user out because the server was slow.
-      // Keep it saved; the load-error banner's Retry restores it.
-      log(
-        level: DebugLogLevel.warning,
-        source: 'Editor.Auth/restore',
-        message: 'Saved session not restored yet \u2014 $error '
-            'The session stays saved; Retry restores it.',
-      );
-      return 'saved session kept: ${describeRequestFailure(error)}';
+      check = await widget.client.checkSession(token);
     } catch (error) {
-      // Token invalid or network down — clear (unchanged behavior), but
-      // keep the cause for the startup log.
+      if (!isSessionRejected(error)) {
+        // An outage says nothing about the validity of a saved session.
+        // Retry must still be offered when the public endpoints worked.
+        final cause = describeRequestFailure(error);
+        _sessionRestoreWarning =
+            'Saved session could not be restored: Editor.Auth/restore — '
+            '$cause. Retry to reconnect.';
+        return 'saved session kept: $cause';
+      }
       await _LocalAppStore.clearSession();
       return 'saved session cleared: ${describeRequestFailure(error)}';
+    }
+    if (check['authenticated'] == true) {
+      // A later failure loading a course or applying preferences is not a
+      // session rejection. Only the validation endpoint can clear this key.
+      await applyAuthPayload({...check, 'token': check['token'] ?? token});
+      return 'saved session validated';
     }
     await _LocalAppStore.clearSession();
     return 'saved session cleared: backend reported it is not authenticated';

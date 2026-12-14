@@ -147,6 +147,27 @@ void main() {
       expect(offline, 1);
     });
 
+    testWidgets('phone keeps actions visible below readable detail', (tester) async {
+      tester.view.physicalSize = const Size(320, 680);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      var dismissals = 0;
+      await tester.pumpWidget(_localized(Scaffold(
+        body: LoadErrorBanner(
+          message: 'Title is required.',
+          source: 'Test.Startup/initial_data',
+          onRetry: () {},
+          onWorkOffline: () {},
+          onDismiss: () => dismissals++,
+        ),
+      )));
+      expect(tester.takeException(), isNull);
+      expect(tester.getTopLeft(find.text('Work offline')).dy,
+          greaterThan(tester.getBottomLeft(find.text('Title is required.')).dy));
+      await tester.tap(find.byIcon(Icons.close));
+      expect(dismissals, 1);
+    });
+
     testWidgets('hides Work offline when already offline', (tester) async {
       await tester.pumpWidget(_localized(Scaffold(
         body: LoadErrorBanner(

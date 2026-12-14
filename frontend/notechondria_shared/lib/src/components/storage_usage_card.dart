@@ -274,3 +274,38 @@ class _StorageUsageCardState extends State<StorageUsageCard> {
     );
   }
 }
+
+/// Device backups use a different format from course exports.
+class LocalArchiveActions extends StatelessWidget {
+  const LocalArchiveActions({super.key, this.onExport, this.onRestore});
+
+  final Future<void> Function()? onExport;
+  final Future<void> Function()? onRestore;
+
+  @override
+  Widget build(BuildContext context) {
+    if (onExport == null && onRestore == null) return const SizedBox.shrink();
+    final l10n = AppLocalizations.of(context);
+    return Card(
+      margin: EdgeInsets.zero,
+      child: Column(
+        children: [
+          if (onExport != null)
+            ListTile(
+              leading: const Icon(Icons.file_download_outlined),
+              title: Text(l10n.settingsDownloadLocalData),
+              subtitle: Text(l10n.settingsDownloadLocalDataSubtitle),
+              onTap: onExport,
+            ),
+          if (onRestore != null)
+            ListTile(
+              leading: const Icon(Icons.file_upload_outlined),
+              title: Text(l10n.settingsRestoreLocalArchive),
+              subtitle: Text(l10n.settingsRestoreLocalArchiveSubtitle),
+              onTap: onRestore,
+            ),
+        ],
+      ),
+    );
+  }
+}

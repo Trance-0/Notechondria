@@ -55,7 +55,7 @@ extension _AppShellCategoryX on _AppShellState {
     }
     final token = _token;
     try {
-      if (token != null && token.isNotEmpty) {
+      if (token != null && token.isNotEmpty && !_offline && !_folderPending) {
         final created = await widget.client.createCourse(token, {
           'title': trimmed,
           'description': '',
@@ -68,8 +68,8 @@ extension _AppShellCategoryX on _AppShellState {
         log(
           level: DebugLogLevel.info,
           source: 'Editor.Sync.Courses/create',
-          message: "Created cloud category '$trimmed': "
-              "Editor.Sync.Courses/create \u2014 server accepted new course.",
+          message: "Created category '$trimmed': "
+              "Editor.Sync.Courses/create \u2014 saved to $_destination.",
         );
       } else {
         final localCourse = _buildLocalCourse(title: trimmed);
@@ -82,7 +82,7 @@ extension _AppShellCategoryX on _AppShellState {
           source: 'Editor.Sync.Courses/create',
           message: "Created local category '$trimmed': "
               "Editor.Sync.Courses/create \u2014 "
-              "queued for sync on next sign-in.",
+              "saved on this device.",
         );
       }
       return ActionFeedback(
@@ -157,11 +157,12 @@ extension _AppShellCategoryX on _AppShellState {
       } else {
         final token = _token;
         if (token == null || token.isEmpty || courseId == null) {
-          return const ActionFeedback(
-              message: 'Category not updated: '
-                  'Editor.Sync.Courses/update \u2014 '
-                  'sign in first; cloud categories require a session.',
-              isError: true);
+          return ActionFeedback(
+            message: 'Category not updated: '
+                'Editor.Sync.Courses/update \u2014 '
+                '$_sessionHint',
+            isError: true,
+          );
         }
         final updated = await widget.client.updateCourse(
           token,
@@ -230,19 +231,6 @@ extension _AppShellCategoryX on _AppShellState {
         _localCourses = _localCourses
             .where((item) => item['id'] != course['id'])
             .toList(growable: false);
-        // Strip `course_id` from any local draft pointing at the
-        // deleted row so it surfaces in the synthetic uncategorized
-        // bucket on next render.
-        _localDrafts = _localDrafts.map((draft) {
-          if (_draftCourseId(draft) != courseId) return draft;
-          final metadata =
-              _decodeNoteMetadata(draft['metadata_json']?.toString() ?? '{}');
-          metadata.remove('course_id');
-          return {
-            ...draft,
-            'metadata_json': jsonEncode(metadata),
-          };
-        }).toList(growable: false);
         if ((_selectedCourse?['id'] as num?)?.toInt() == courseId) {
           _selectedCourse = null;
           _selectedCategoryId = null;
@@ -250,15 +238,15 @@ extension _AppShellCategoryX on _AppShellState {
         }
         refreshState();
         await persistLocalCourses();
-        await persistLocalDrafts();
       } else {
         final token = _token;
         if (token == null || token.isEmpty || courseId == null) {
-          return const ActionFeedback(
-              message: 'Category not deleted: '
-                  'Editor.Sync.Courses/delete \u2014 '
-                  'sign in first; cloud categories require a session.',
-              isError: true);
+          return ActionFeedback(
+            message: 'Category not deleted: '
+                'Editor.Sync.Courses/delete \u2014 '
+                '$_sessionHint',
+            isError: true,
+          );
         }
         await widget.client.deleteCourse(token, courseId);
         _courses = _courses
@@ -271,8 +259,21 @@ extension _AppShellCategoryX on _AppShellState {
         }
         refreshState();
         await _persistLocalCache();
-        await _loadLearnerNotes(reset: true, query: _learnerSearchQuery);
       }
+      _localDrafts = _localDrafts.map((draft) {
+        if (_draftCourseId(draft) != courseId) return draft;
+        final metadata = _decodeNoteMetadata(
+          draft['metadata_json']?.toString() ?? '{}',
+        );
+        metadata.remove('course_id');
+        return {
+          ...draft,
+          'course_id': null,
+          'metadata_json': jsonEncode(metadata),
+        };
+      }).toList();
+      await persistLocalDrafts();
+      await _loadLearnerNotes(reset: true);
       log(
         level: DebugLogLevel.info,
         source: 'Editor.Sync.Courses/delete',
@@ -393,10 +394,10 @@ extension _AppShellCategoryX on _AppShellState {
     }
     final token = _token;
     if (token == null || token.isEmpty) {
-      return const ActionFeedback(
+      return ActionFeedback(
         message: 'Category not saved privately: '
             'Editor.Sync.Courses/subscribe_private — '
-            'no cloud session; sign in first.',
+            '$_sessionHint',
         isError: true,
       );
     }
@@ -425,34 +426,6 @@ extension _AppShellCategoryX on _AppShellState {
     );
   }
 
-  /// Renders a single sidebar category row with the shared tooltip, long-press,
-  /// and right-click handlers. Pulled out so the pinned Inbox row and the
-  /// draggable rows inside the reorderable list share the exact same look.
-  Widget _buildCategoryRow(Map<String, dynamic> cat) {
-    final isInbox = _isUncategorizedFolder(cat);
-    return Tooltip(
-      message: isInbox
-          ? cat['title']?.toString() ?? 'Category'
-          : 'Long-press or right-click for category actions. Drag to reorder.',
-      waitDuration: const Duration(milliseconds: 600),
-      child: GestureDetector(
-        onLongPress: () => _promptEditCategory(cat),
-        onSecondaryTap: () => _promptEditCategory(cat),
-        child: SidebarItem(
-          icon: cat['is_local_course'] == true
-              ? Icons.folder_outlined
-              : (isInbox ? Icons.inbox_outlined : Icons.school_outlined),
-          label: cat['title']?.toString() ?? 'Category',
-          selected: (cat['is_uncategorized'] == true)
-                ? _uncategorizedSelected
-                : (!_uncategorizedSelected &&
-                    _selectedCategoryId == (cat['id'] as num?)?.toInt()),
-          onTap: () => _selectCourse(cat),
-        ),
-      ),
-    );
-  }
-
   /// Applies a new ordering for the draggable categories in the sidebar. The
   /// default Inbox is pinned and never included in [newOrder]. Local-only
   /// categories are reordered in memory; remote ones are persisted through
@@ -470,21 +443,25 @@ extension _AppShellCategoryX on _AppShellState {
       }
     }
 
-    _localCourses = List<Map<String, dynamic>>.from(newLocal);
-    _courses = List<Map<String, dynamic>>.from(newRemote);
+    if (!_hideBrowserData) _localCourses = newLocal;
+    _courses = [
+      ...newRemote,
+      ..._courses
+          .where((c) => c['is_owned'] != true && c['is_subscribed'] != true),
+    ];
     refreshState();
 
     // Persist local ordering regardless of auth state.
     await persistLocalCourses();
 
     final token = _token;
-    if (token == null || token.isEmpty || newRemote.isEmpty) {
+    if (token == null || token.isEmpty || newRemote.isEmpty || _offline) {
       log(
         level: DebugLogLevel.info,
         source: 'Editor.Sync.Courses/reorder',
         message: 'Categories reordered locally: '
             'Editor.Sync.Courses/reorder \u2014 '
-            'no cloud session; new order kept in memory only.',
+            'local category order saved on this device.',
       );
       return;
     }
@@ -504,7 +481,7 @@ extension _AppShellCategoryX on _AppShellState {
         level: DebugLogLevel.info,
         source: 'Editor.Sync.Courses/reorder',
         message: 'Categories reordered: Editor.Sync.Courses/reorder \u2014 '
-            '${remoteIds.length} cloud categories persisted.',
+            '${remoteIds.length} categories saved to $_destination.',
       );
     } catch (error) {
       final cause = error.toString().replaceFirst('Exception: ', '');
@@ -515,13 +492,10 @@ extension _AppShellCategoryX on _AppShellState {
             'Editor.Sync.Courses/reorder \u2014 $cause.',
       );
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              'Categories not reordered: '
-              'Editor.Sync.Courses/reorder \u2014 $cause.',
-            ),
-          ),
+        showCopyableSnackBar(
+          context,
+          'Categories not reordered: Editor.Sync.Courses/reorder — $cause.',
+          isError: true,
         );
       }
     }
@@ -541,8 +515,10 @@ extension _AppShellCategoryX on _AppShellState {
     final icon = result['icon'] as int?;
     final feedback = await _createCategory(title, icon: icon);
     if (mounted && feedback.isError) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(feedback.message)),
+      showCopyableSnackBar(
+        context,
+        feedback.message,
+        isError: feedback.isError,
       );
     }
   }
@@ -564,7 +540,9 @@ extension _AppShellCategoryX on _AppShellState {
             children: [
               const Icon(Icons.inbox_outlined),
               const SizedBox(width: 8),
-              Text(course['title']?.toString() ?? 'Uncategorized'),
+              Expanded(
+                child: Text(course['title']?.toString() ?? 'Uncategorized'),
+              ),
             ],
           ),
           content: const Text(
@@ -583,15 +561,18 @@ extension _AppShellCategoryX on _AppShellState {
       );
       return;
     }
-    final controller =
-        TextEditingController(text: course['title']?.toString() ?? '');
     final currentIcon = (course['icon'] as num?)?.toInt();
     // Local (negative-id) categories are always owned by the current
     // user. For cloud courses we trust the `is_owned` flag computed
     // by `decorateRemoteCourse`. When ownership is unclear (no
     // authenticated username at decoration time) we default to
     // read-only so the user can't produce a backend 403 from the UI.
-    final isOwned = isLocalCourse(course) || course['is_owned'] == true;
+    if (!isLocalCourse(course) && !_signedIn) {
+      showCopyableSnackBar(context, _sessionHint);
+      return;
+    }
+    final isOwned =
+        isLocalCourse(course) || inFolderMode || course['is_owned'] == true;
     if (!isOwned) {
       final action = await showDialog<String>(
         context: context,
@@ -602,12 +583,17 @@ extension _AppShellCategoryX on _AppShellState {
           ? await _subscribePrivateCategory(course)
           : await _unsubscribeCategory(course);
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(feedback.message)),
+        showCopyableSnackBar(
+          context,
+          feedback.message,
+          isError: feedback.isError,
         );
       }
       return;
     }
+    final controller = TextEditingController(
+      text: course['title']?.toString() ?? '',
+    );
     final result = await showDialog<Map<String, dynamic>>(
       context: context,
       builder: (ctx) => _EditCategoryDialog(
@@ -628,8 +614,10 @@ extension _AppShellCategoryX on _AppShellState {
       if (confirmed) {
         final feedback = await _deleteCategory(course);
         if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text(feedback.message)),
+          showCopyableSnackBar(
+            context,
+            feedback.message,
+            isError: feedback.isError,
           );
         }
       }
@@ -641,8 +629,10 @@ extension _AppShellCategoryX on _AppShellState {
       // is recoverable by resubscribing or signing in again.
       final feedback = await _unsubscribeCategory(course);
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(feedback.message)),
+        showCopyableSnackBar(
+          context,
+          feedback.message,
+          isError: feedback.isError,
         );
       }
     } else if (action == 'save') {
@@ -650,8 +640,10 @@ extension _AppShellCategoryX on _AppShellState {
       final newIcon = result['icon'] as int?;
       final feedback = await _updateCategory(course, newTitle, icon: newIcon);
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(feedback.message)),
+        showCopyableSnackBar(
+          context,
+          feedback.message,
+          isError: feedback.isError,
         );
       }
     }

@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../components/casdoor_link_challenge_dialog.dart';
 import '../components/copyable_feedback.dart';
 import '../components/debug_log.dart';
+import '../startup/startup_log.dart';
 import 'app_shell_auth_actions_mixin.dart';
 import 'url_strategy.dart' if (dart.library.html) 'url_strategy_web.dart'
     as url_strategy;
@@ -12,8 +13,8 @@ import 'url_strategy.dart' if (dart.library.html) 'url_strategy_web.dart'
 /// OAuth launch + callback handler shared across editor / planner /
 /// portal apps. Covers:
 ///
-/// * `launchOAuth(provider, ...)` — stashes the invitation / intent
-///   parameters in `SharedPreferences` and redirects the browser to
+/// * `launchOAuth(provider, ...)` — saves the login or bind intent
+///   in `SharedPreferences` and redirects the browser to
 ///   the Casdoor SSO authorize URL. Per-provider Google / GitHub
 ///   buttons were retired in favor of Casdoor's own provider proxy
 ///   (configure them on the Casdoor application's Providers tab).
@@ -124,7 +125,7 @@ mixin AppShellOAuthMixin<W extends StatefulWidget>
       );
       return true;
     } catch (error) {
-      final msg = error.toString().replaceFirst('Exception: ', '');
+      final msg = describeRequestFailure(error);
       log(
         level: DebugLogLevel.error,
         source: '$logAppTag.Auth/casdoor.link_challenge',
@@ -146,8 +147,7 @@ mixin AppShellOAuthMixin<W extends StatefulWidget>
 
   Future<void> launchOAuth(
     String provider, {
-    String invitationCode = '',
-    String intent = 'register',
+    String intent = 'login',
   }) async {
     try {
       // Casdoor is the only third-party auth surface — Google /
@@ -212,9 +212,6 @@ mixin AppShellOAuthMixin<W extends StatefulWidget>
       // with a flow launched in another — a bind intent stashed by
       // planner could complete an editor login with bind semantics.
       final keyPrefix = _oauthKeyPrefix;
-      await prefs.setString('${keyPrefix}oauth_redirect_uri', origin);
-      await prefs.setString(
-          '${keyPrefix}oauth_invitation_code', invitationCode);
       await prefs.setString('${keyPrefix}oauth_intent', intent);
       final base = Uri.parse(signinUrl);
       final authUrl = base.replace(queryParameters: {
@@ -231,7 +228,7 @@ mixin AppShellOAuthMixin<W extends StatefulWidget>
         source: '$logAppTag.Auth/oauth.launch',
         message:
             'OAuth sign-in could not start: $logAppTag.Auth/oauth.launch — '
-            '${error.toString().replaceFirst("Exception: ", "")}.',
+            '${describeRequestFailure(error)}.',
       );
     }
   }
@@ -273,7 +270,7 @@ mixin AppShellOAuthMixin<W extends StatefulWidget>
     // pre-0.1.127 build that completes after this deploy lands.
     final intent = prefs.getString('${keyPrefix}oauth_intent') ??
         prefs.getString('oauth_intent') ??
-        'register';
+        'login';
     for (final suffix in const [
       'oauth_redirect_uri',
       'oauth_invitation_code',
@@ -288,7 +285,7 @@ mixin AppShellOAuthMixin<W extends StatefulWidget>
         : 'Completing sign-in via Casdoor';
 
     // The login path goes through the public exchange endpoint
-    // (returns a fresh auth_payload + new Session row); the bind
+    // to get the auth payload or a link challenge. The bind
     // path goes through the authenticated bind endpoint (links sub
     // to the *current* user without minting a new identity). Bind
     // without a token is a sign-out race — bail out with a clear
@@ -332,7 +329,7 @@ mixin AppShellOAuthMixin<W extends StatefulWidget>
         }
         return true;
       } catch (error) {
-        final msg = error.toString().replaceFirst('Exception: ', '');
+        final msg = describeRequestFailure(error);
         log(
           level: DebugLogLevel.error,
           source: '$logAppTag.Auth/casdoor.bind',
@@ -368,9 +365,7 @@ mixin AppShellOAuthMixin<W extends StatefulWidget>
           source: '$logAppTag.Auth/casdoor.link_challenge',
           message: 'Casdoor sign-in needs an account-link decision: '
               '$logAppTag.Auth/casdoor.link_challenge — '
-              "Casdoor identity '${result['casdoor_identity']?.toString() ?? '<unknown>'}' "
-              'is not yet bound to a Notechondria account; the SPA '
-              'must show the bind/create choice dialog.',
+              'choose whether to link an account or create one.',
         );
         return await onCasdoorLinkChallenge(result);
       }
@@ -383,7 +378,7 @@ mixin AppShellOAuthMixin<W extends StatefulWidget>
       );
       return true;
     } catch (error) {
-      final msg = error.toString().replaceFirst('Exception: ', '');
+      final msg = describeRequestFailure(error);
       log(
         level: DebugLogLevel.error,
         source: '$logAppTag.Auth/casdoor.callback',

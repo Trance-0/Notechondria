@@ -7,57 +7,41 @@ extension _AppShellLocalArchiveX on _AppShellState {
   /// Exports local planner data as a `.nchron` package.
   Future<void> _exportLocalArchive() async {
     try {
+      if (inFolderMode && _folder != null) {
+        await saveFolderArchive(_folder!, context: context);
+        return;
+      }
       final username = _profile?['username']?.toString() ?? 'planner';
       final suggestedName = 'notechondria-planner-$username.nchron';
-      final archiveBytes = writeLocalArchive(
-        LocalArchiveInput(
-          app: LocalArchiveApp.planner,
-          appVersion: _kAppVersion,
-          profile: {
-            if (_profile?['username'] != null)
-              'username': _profile!['username'],
-            if (_profile?['email'] != null) 'email': _profile!['email'],
-            if (_profile?['first_name'] != null)
-              'first_name': _profile!['first_name'],
-            if (_profile?['last_name'] != null)
-              'last_name': _profile!['last_name'],
-            if (_settings?['motto'] != null) 'motto': _settings!['motto'],
-            if (_settings?['social_link'] != null)
-              'social_link': _settings!['social_link'],
-            if (_profile?['image_url'] != null)
-              'image_url': _profile!['image_url'],
-          },
-          settings: _settings ?? const {},
-          localSettings: _localSettings,
-          stats: _localStats,
-          cache: _localCache,
-          courses: _localCourses,
-          drafts: _localDrafts,
-          logs: uiLogs,
-          plannerEvents: _plannerEvents,
-          // Cloud feeds plus calendars imported on this device; the local
-          // ones carry `is_local_feed: true` and restore below.
-          calendarFeeds: [..._calendarFeeds, ..._localCalendarFeeds],
-          activityWeek: _activityWeek ?? const {},
-        ),
+      final recovery = await localArchivePlannerData(
+        'planner',
+        _localCache,
+        feeds: _localCalendarFeeds,
       );
-      final location = await getSaveLocation(
-        suggestedName: suggestedName,
-        acceptedTypeGroups: [
-          XTypeGroup(
-            label: AppLocalizations.of(context).localArchiveTypeLabel,
-            extensions: const ['nchron', 'zip'],
-          ),
-        ],
+      final week = _localCache['activity_week'];
+      final input = LocalArchiveInput(
+        app: LocalArchiveApp.planner,
+        appVersion: _kAppVersion,
+        profile: LocalArchiveInput.profileFields(_profile, _settings),
+        settings: _settings ?? const {},
+        localSettings: _localSettings,
+        stats: _localStats,
+        cache: _localCache,
+        courses: _localCourses,
+        drafts: await archiveDraftsWithAttachments(_localDrafts),
+        logs: uiLogs,
+        plannerEvents: recovery.events,
+        calendarFeeds: recovery.feeds,
+        activityWeek:
+            week is Map ? Map<String, dynamic>.from(week) : const {},
       );
-      if (location == null) return;
-      final file = XFile.fromData(archiveBytes,
-          name: suggestedName, mimeType: 'application/zip');
-      await file.saveTo(location.path);
+      if (!mounted) return;
+      final size = await saveDeviceArchive(context, input, suggestedName);
+      if (size == null || !mounted) return;
       showMessage(
         'Local data exported: '
         'Planner.LocalStore/export_zip — $suggestedName written '
-        '(${archiveBytes.length} bytes).',
+        '($size bytes).',
       );
       log(
         level: DebugLogLevel.info,
@@ -65,10 +49,10 @@ extension _AppShellLocalArchiveX on _AppShellState {
         message: 'Local data exported: '
             'Planner.LocalStore/export_zip — '
             'wrote $suggestedName to disk '
-            '(${archiveBytes.length} bytes, '
+            '($size bytes, '
             '${_localCourses.length} course(s), '
             '${_localDrafts.length} draft(s), '
-            '${_plannerEvents.length} event(s)).',
+            '${recovery.events.length} event(s)).',
       );
     } catch (error) {
       final cause = error.toString().replaceFirst('Exception: ', '');
@@ -88,96 +72,36 @@ extension _AppShellLocalArchiveX on _AppShellState {
   /// Imports a `.nchron` archive, showing a confirmation dialog first.
   Future<void> _restoreFromLocalImport() async {
     try {
-      final picked = await openFile(acceptedTypeGroups: [
-        XTypeGroup(
-          label: AppLocalizations.of(context).localArchiveTypeLabel,
-          extensions: const ['nchron', 'zip', 'env'],
-        ),
-      ]);
-      if (picked == null) return;
-      final bytes = await picked.readAsBytes();
-
-      final legacy = tryReadLegacyEnvConfig(bytes);
-      if (legacy != null) {
-        final proceed = await _confirmRestore(
-          title: 'Restore from legacy config?',
-          message: 'Legacy .env config detected. Only API_BASE_URL / '
-              'API_KEY_PREFIX will be applied; local drafts, categories, '
-              'and cache stay as they are. Continue?',
-          confirmLabel: 'Import',
-        );
-        if (!proceed) return;
-        final apiBase = legacy['API_BASE_URL']?.trim();
-        if (apiBase != null && apiBase.isNotEmpty) {
-          await _applyLocalAppSettings({'api_base_url': apiBase});
-        }
-        log(
-          level: DebugLogLevel.info,
-          source: 'Planner.LocalStore/restore_from_import',
-          message: 'Legacy .env imported: '
-              'Planner.LocalStore/restore_from_import — '
-              '${legacy.length} key(s) applied from config file.',
-        );
-        showMessage(
-          'Legacy config imported: '
-          'Planner.LocalStore/restore_from_import — '
-          '${legacy.length} key(s) applied.',
-        );
-        return;
-      }
-
-      final parsed = readLocalArchive(bytes);
-      if (!parsed.ok) {
-        showMessage(parsed.errorMessage!);
-        log(
-          level: DebugLogLevel.error,
-          source: 'Planner.LocalStore/restore_from_import',
-          message: parsed.errorMessage!,
-        );
-        return;
-      }
-
-      final counts = parsed.counts;
-      final localFeeds = parsed.calendarFeeds
-          .where((feed) => feed['is_local_feed'] == true)
-          .toList(growable: false);
-      final summary = [
-        '${counts['courses'] ?? parsed.courses.length} categor(ies)',
-        '${counts['drafts'] ?? parsed.drafts.length} draft(s)',
-        if ((counts['queued_attachments'] ?? 0) > 0)
-          '${counts['queued_attachments']} queued attachment(s)',
-        if (localFeeds.isNotEmpty) '${localFeeds.length} local calendar(s)',
-        '${counts['logs'] ?? parsed.logs.length} log line(s)',
-      ].join(', ');
-      final exporterApp = parsed.manifestApp?.tag ?? 'unknown';
-      final exportedAt = parsed.exportedAt?.toLocal().toIso8601String() ?? '';
-      final proceed = await _confirmRestore(
-        title: 'Restore local data?',
-        message: 'Archive produced by $exporterApp app ($exportedAt) '
-            'contains: $summary. '
-            'Continuing will REPLACE your current local drafts, '
-            'categories, imported calendars, and cached data with the '
-            'archive contents.',
-        confirmLabel: 'Replace',
-        delaySeconds: 5,
+      final account = _token;
+      final result = await pickDeviceArchive(
+        context,
+        currentSettings: _localSettings,
+        username: account == null ? null : _profile?['username']?.toString() ?? '',
+        sessionUnchanged: () => mounted && !inFolderMode && account == _token,
+        applySettings: _applyLocalAppSettings,
       );
-      if (!proceed) return;
-
+      if (!mounted || result == null) return;
+      final parsed = result.parsed;
+      final summary = result.summary;
+      final exporterApp = parsed.manifestApp?.tag ?? 'unknown';
+      final localFeeds = parsed.calendarFeeds;
       _localSettings = {
         ..._LocalAppStore.defaultSettings(),
-        ...parsed.localSettings,
+        ...result.settings,
       };
-      _localStats = {
-        ..._LocalAppStore.defaultStats(),
-        ...parsed.stats,
-      };
+      _localStats = {..._LocalAppStore.defaultStats(), ...parsed.stats};
       _localCache = {
         ..._LocalAppStore.defaultCache(),
+        ..._localCache,
         ...parsed.cache,
+        if (parsed.plannerEvents.isNotEmpty)
+          'planner_events': parsed.plannerEvents,
+        if (parsed.activityWeek.isNotEmpty)
+          'activity_week': parsed.activityWeek,
       };
       _localCourses = parsed.courses;
-      _localDrafts = parsed.drafts;
-      _localCalendarFeeds = localFeeds;
+      _localDrafts = result.drafts;
+      if (localFeeds.isNotEmpty) _localCalendarFeeds = localFeeds;
       uiLogs
         ..clear()
         ..addAll(parsed.logs);
@@ -221,23 +145,5 @@ extension _AppShellLocalArchiveX on _AppShellState {
             'Planner.LocalStore/restore_from_import — $cause.',
       );
     }
-  }
-
-  Future<bool> _confirmRestore({
-    required String title,
-    required String message,
-    String confirmLabel = 'Replace',
-    int delaySeconds = 3,
-  }) async {
-    final result = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => ConfirmWithDelayDialog(
-        title: title,
-        message: message,
-        confirmLabel: confirmLabel,
-        delaySeconds: delaySeconds,
-      ),
-    );
-    return result == true;
   }
 }

@@ -31,17 +31,6 @@ abstract class NotechondriaClient implements AuthClient {
     String target,
   );
 
-  /// Binds a course to a GitHub repo (`PUT /courses/<id>/git/`,
-  /// owner-only; one repo per course by design).
-  Future<Map<String, dynamic>> setCourseGit(
-    String token,
-    int courseId,
-    Map<String, dynamic> payload,
-  );
-
-  /// Imports the bound repo's markdown into the course
-  /// (`POST /courses/<id>/git/import/`, idempotent).
-  Future<Map<String, dynamic>> importCourseGit(String token, int courseId);
   Future<List<Map<String, dynamic>>> getCourseNotes(int courseId,
       {String? token});
 
@@ -94,35 +83,8 @@ abstract class NotechondriaClient implements AuthClient {
     int noteId,
     int versionId,
   );
-  Future<List<Map<String, dynamic>>> getActivity({String? token});
-  Future<Map<String, dynamic>> getActivityWeek(
-    String token, {
-    String? startDate,
-    int? days,
-  });
-  Future<List<Map<String, dynamic>>> getCalendarFeeds(String token);
-  Future<Map<String, dynamic>> createCalendarFeed(
-    String token,
-    Map<String, dynamic> payload,
-  );
-  Future<Map<String, dynamic>> updateCalendarFeed(
-    String token,
-    int feedId,
-    Map<String, dynamic> payload,
-  );
-  Future<void> deleteCalendarFeed(String token, int feedId);
-  Future<Map<String, dynamic>> startNoteSession(
-    String token,
-    Map<String, dynamic> payload,
-  );
-  Future<Map<String, dynamic>> updateNoteSession(
-    String token,
-    int sessionId,
-    Map<String, dynamic> payload,
-  );
   Future<Map<String, dynamic>> subscribeCourse(String token, int courseId);
   Future<Map<String, dynamic>> unsubscribeCourse(String token, int courseId);
-  Future<Map<String, dynamic>> openCourse(String token, int courseId);
   Future<Map<String, dynamic>> restoreTemplateCourses(String token);
   Future<Map<String, dynamic>> login(String email, String password);
   Future<Map<String, dynamic>> checkSession(String token);
@@ -164,16 +126,6 @@ abstract class NotechondriaClient implements AuthClient {
   Future<Map<String, dynamic>> deleteNoteCoverImage(
     String token,
     int noteId,
-  );
-  Future<List<Map<String, dynamic>>> getPlannerEvents(String token);
-  Future<Map<String, dynamic>> createPlannerEvent(
-    String token,
-    Map<String, dynamic> payload,
-  );
-  Future<Map<String, dynamic>> updatePlannerEvent(
-    String token,
-    int eventId,
-    Map<String, dynamic> payload,
   );
 }
 

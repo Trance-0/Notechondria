@@ -1,5 +1,8 @@
 import '../folder_fs.dart';
-import '../folder_index.dart' show recordListOf;
+import '../folder_fs_stub.dart'
+    if (dart.library.js_interop) '../folder_fs_web.dart'
+    show normalizeFolderName;
+import '../folder_index.dart' show recordListKeyOf;
 import '../folder_journal.dart';
 import '../folder_layout.dart';
 import '../folder_messages.dart';
@@ -31,28 +34,20 @@ const int _kMaxNameLength = 120;
 
 String folderFileUrl(String path) => '$kFolderUrlPrefix$path';
 
-/// The folder path of an `nc-folder:` URL without its query, or null.
-String? folderUrlPath(String url) {
-  if (!url.startsWith(kFolderUrlPrefix)) return null;
-  var rest = url.substring(kFolderUrlPrefix.length);
-  final cut = rest.indexOf(RegExp(r'[?#]'));
-  if (cut >= 0) rest = rest.substring(0, cut);
-  try {
-    splitFolderPath(rest);
-  } on FolderFsException {
-    return null;
-  }
-  return rest;
-}
+final _reservedDevice = RegExp(
+  r'^(?:con|prn|aux|nul|(?:com|lpt)[1-9¹²³])(?:\.|$)',
+  caseSensitive: false,
+);
 
 /// A file name that is safe in a folder path, a Markdown link, and a file
 /// manager: letters, digits, `.`, `_`, and `-`; no leading dot; never a
 /// Chrome swap-file name; at most 120 characters with the extension kept.
 String sanitizeFileName(String? name) {
   var base = folderPathBasename((name ?? '').replaceAll('\\', '/')).trim();
-  base = base.replaceAll(RegExp(r'[^\p{L}\p{N}._-]', unicode: true), '_');
+  base = normalizeFolderName(base)
+      .replaceAll(RegExp(r'[^\p{L}\p{N}._-]', unicode: true), '_');
   base = base.replaceFirst(RegExp(r'^[._]+'), '');
-  if (isSwapFileName(base)) base = '${base}_';
+  if (_reservedDevice.hasMatch(base)) base = '_$base';
   if (base.isEmpty) base = 'untitled';
   final runes = base.runes.toList();
   if (runes.length > _kMaxNameLength) {
@@ -60,20 +55,25 @@ String sanitizeFileName(String? name) {
     final ext = dot > 0 && base.length - dot <= 16 ? base.substring(dot) : '';
     base = String.fromCharCodes(runes.take(_kMaxNameLength - ext.length)) + ext;
   }
-  return base;
+  base = base.replaceFirst(RegExp(r'\.+$'), '');
+  if (isSwapFileName(base.toLowerCase())) {
+    base = '${String.fromCharCodes(base.runes.take(_kMaxNameLength - 1))}_';
+  }
+  return base.isEmpty ? 'untitled' : base;
 }
 
 /// `<stem>-2.<ext>`, `<stem>-3.<ext>`, ... for a name already in [taken].
-/// [taken] holds lower-cased names, because APFS and NTFS fold case: the
-/// check is case-insensitive, and the returned name keeps [name]'s casing.
+/// APFS and NTFS fold case. Preserve the original casing on disk.
 String uniqueFileName(String name, Set<String> taken) {
-  if (!taken.contains(name.toLowerCase())) return name;
+  String key(String value) => normalizeFolderName(value).toLowerCase();
+  final keys = taken.map(key).toSet();
+  if (!keys.contains(key(name))) return name;
   final dot = name.lastIndexOf('.');
   final stem = dot > 0 ? name.substring(0, dot) : name;
   final ext = dot > 0 ? name.substring(dot) : '';
   for (var n = 2;; n++) {
     final candidate = '$stem-$n$ext';
-    if (!taken.contains(candidate.toLowerCase())) return candidate;
+    if (!keys.contains(key(candidate))) return candidate;
   }
 }
 
@@ -116,20 +116,44 @@ Future<NoteRecord> _noteOf(LocalHandlerContext ctx) async {
 
 String _attachmentsDir(String hex) => '$kAssetsDir/notes/$hex/attachments';
 
-/// `assets/notes/<hex>/attachments.json`: `{"schema_version": 1,
-/// "attachments": [{id, uuid, filename, original_filename, content_type,
-/// size_bytes, created_at}]}` (main 3.1).
-Future<List<Map<String, Object?>>> readAttachments(FolderFs fs, String hex) async {
-  final text = await readTextOrNull(fs, attachmentsIndexPath(hex));
-  if (text == null) return [];
-  return [
-    for (final r in recordListOf(decodeJsonValue(text)) ?? const [])
-      if (jsonInt(r['id']) != null && jsonString(r['filename']) != null) r,
-  ];
+/// Preserve the complete index. Only valid records are exposed through
+/// the API, but hand-edited rows and unknown fields survive all writes.
+class _Attachments {
+  _Attachments(this.container, this.key, this.rows);
+
+  final Map<String, Object?>? container;
+  final String key;
+  final List<Object?> rows;
+
+  List<Map<String, Object?>> get visible => [
+        for (final row in rows.whereType<Map<String, Object?>>())
+          if (jsonInt(row['id']) != null && row['filename'] is String) row,
+      ];
+
+  String encode(List<Object?> next) =>
+      encodeFolderJson(container == null ? next : {...?container, key: next});
 }
 
-String encodeAttachments(List<Map<String, Object?>> records) => encodeFolderJson(
-    {'schema_version': kFolderSchemaVersion, 'attachments': records});
+Future<_Attachments> _readAttachments(FolderFs fs, String hex) async {
+  final path = attachmentsIndexPath(hex);
+  final text = await readTextOrNull(fs, path);
+  final json = text == null
+      ? {'schema_version': kFolderSchemaVersion}
+      : decodeJsonValue(text);
+  if (json is List) return _Attachments(null, '', json);
+  if (json is Map<String, Object?>) {
+    final key = json.containsKey('attachments')
+        ? 'attachments'
+        : recordListKeyOf(json) ?? 'attachments';
+    if (!json.containsKey(key) || json[key] is List) {
+      return _Attachments(json, key, jsonList(json[key]));
+    }
+  }
+  throw LocalHttpError(
+      503,
+      LocalFolderMessages.unreadableFolderFile(
+          'Attachments unavailable', 'attachments', path));
+}
 
 /// `attachment_payload` (`backend/notes/api.py:2459-2468`).
 Map<String, Object?> attachmentPayload(
@@ -155,7 +179,7 @@ int _newestFirst(Map<String, Object?> a, Map<String, Object?> b) {
 
 Future<LocalResponse> _list(LocalHandlerContext ctx) async {
   final note = await _noteOf(ctx);
-  final records = await readAttachments(ctx.fs, uuidHex(note.uuid))
+  final records = (await _readAttachments(ctx.fs, uuidHex(note.uuid))).visible
     ..sort(_newestFirst);
   return LocalResponse(
       200, [for (final r in records) attachmentPayload(r, note)]);
@@ -173,14 +197,20 @@ Future<LocalResponse> _create(LocalHandlerContext ctx) async {
           LocalFolderMessages.manifestMissing(ctx.folderName, importPending: false)));
   final (updated, id) = manifest.allocate('attachment');
   final dir = _attachmentsDir(hex);
+  final index = await _readAttachments(ctx.fs, hex);
   final taken = {
-    for (final e in await listOrEmpty(ctx.fs, dir)) e.name.toLowerCase(),
+    for (final e in await listOrEmpty(ctx.fs, dir)) e.name,
+    for (final r in index.rows.whereType<Map>())
+      if (r['filename'] is String) r['filename'] as String,
   };
-  final records = await readAttachments(ctx.fs, hex);
-  taken.addAll(
-      [for (final r in records) jsonString(r['filename'])!.toLowerCase()]);
   final original = (upload.filename ?? '').trim();
-  final name = uniqueFileName(sanitizeFileName(original), taken);
+  final safeName = sanitizeFileName(original);
+  var name = uniqueFileName(safeName, taken);
+  // The backing volume can fold aliases the browser did not enumerate.
+  while (await ctx.fs.stat('$dir/$name') != null) {
+    taken.add(name);
+    name = uniqueFileName(safeName, taken);
+  }
   final record = <String, Object?>{
     'id': id,
     'uuid': newUuidV4(),
@@ -192,7 +222,8 @@ Future<LocalResponse> _create(LocalHandlerContext ctx) async {
   };
   await ctx.writeBytes('$dir/$name', upload.bytes);
   await ctx.commit(ctx.journal.newRecord([
-    JournalWrite(attachmentsIndexPath(hex), encodeAttachments([...records, record])),
+    JournalWrite(
+        attachmentsIndexPath(hex), index.encode([...index.rows, record])),
     JournalWrite(kManifestPath, updated.encode()),
   ]));
   return LocalResponse(201, attachmentPayload(record, note));
@@ -202,13 +233,14 @@ Future<LocalResponse> _delete(LocalHandlerContext ctx) async {
   final note = await _noteOf(ctx);
   final aid = ctx.request.intParam('aid');
   final hex = uuidHex(note.uuid);
-  final records = await readAttachments(ctx.fs, hex);
-  final match = records.where((r) => jsonInt(r['id']) == aid).firstOrNull ??
-      (throw LocalHttpError(
-          404, LocalFolderMessages.attachmentNotFound(note.id, aid)));
+  final index = await _readAttachments(ctx.fs, hex);
+  final match =
+      index.visible.where((r) => jsonInt(r['id']) == aid).firstOrNull ??
+          (throw LocalHttpError(
+              404, LocalFolderMessages.attachmentNotFound(note.id, aid)));
   await ctx.commit(ctx.journal.newRecord([
     JournalWrite(attachmentsIndexPath(hex),
-        encodeAttachments([...records.where((r) => !identical(r, match))])),
+        index.encode([...index.rows.where((r) => !identical(r, match))])),
   ], [
     JournalRemoval('${_attachmentsDir(hex)}/${jsonString(match['filename'])}'),
   ]));

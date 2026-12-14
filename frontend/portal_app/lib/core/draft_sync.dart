@@ -39,7 +39,7 @@ extension _AppShellDraftSyncX on _AppShellState {
       author: note['author'] is Map
           ? Map<String, dynamic>.from(note['author'] as Map)
           : null,
-    );
+    )..['custom_meta'] = note['custom_meta'] ?? '';
   }
 
   Future<String?> _showPullConflictDialog({

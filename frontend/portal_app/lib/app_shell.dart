@@ -7,7 +7,7 @@ class NotechondriaApp extends StatefulWidget {
     this.client,
     this.initialIndex = 0,
     this.title = 'Notechondria',
-    this.visibleIndices = const <int>[0, 1, 2, 3, 4],
+    this.visibleIndices = const <int>[0, 1, 2, 4],
     this.localFolder,
   });
 
@@ -54,6 +54,16 @@ class _NotechondriaAppState extends State<NotechondriaApp> {
   void initState() {
     super.initState();
     _PortalFolder.current = _localFolder;
+    // The controller is shared by stacked routes. One callback keeps a
+    // previous route up to date when Settings is popped.
+    _localFolder.onExternalChange = () async {
+      for (final key in _shells.toList()) {
+        final shell = key.currentState;
+        if (shell != null && shell.mounted && shell._hasFolderSession) {
+          await shell._reloadFolderContents();
+        }
+      }
+    };
   }
 
   @override
@@ -61,6 +71,7 @@ class _NotechondriaAppState extends State<NotechondriaApp> {
     if (identical(_PortalFolder.current, _localFolder)) {
       _PortalFolder.current = null;
     }
+    _localFolder.onExternalChange = null;
     if (widget.localFolder == null) _localFolder.dispose();
     super.dispose();
   }
@@ -92,6 +103,7 @@ class _NotechondriaAppState extends State<NotechondriaApp> {
       supportedLocales: AppLocalizations.supportedLocales,
       themeMode: _themeMode,
       theme: ThemeData(
+        fontFamilyFallback: const ['Notechondria CJK'],
         useMaterial3: true,
         colorScheme: ColorScheme.fromSeed(
           seedColor: seedColor,
@@ -100,38 +112,25 @@ class _NotechondriaAppState extends State<NotechondriaApp> {
         scaffoldBackgroundColor: const Color(0xFFFAF8F1),
       ),
       darkTheme: ThemeData(
+        fontFamilyFallback: const ['Notechondria CJK'],
         useMaterial3: true,
         colorScheme: ColorScheme.fromSeed(
           seedColor: seedColor,
           brightness: Brightness.dark,
         ),
       ),
-      // 0.1.179: real URL routing (no more single-root-route app). Every
-      // surface has a unique, shareable address under the web hash
-      // strategy: `#/` front, `#/notes`, `#/courses[/<slug>]`,
-      // `#/activity`, `#/settings`, and `#/note/<uuid>` for a routed
-      // note page (public notes anonymously; owned/subscribed with auth).
       onGenerateRoute: _generateRoute,
       onGenerateInitialRoutes: _generateInitialRoutes,
     );
   }
 
-  AppShell _buildShell(
-      {int initialIndex = 0,
-      String? initialCourseSlug,
-      String? initialModuleKey}) {
-    return AppShell(
-      client: _client,
-      localFolder: _localFolder,
-      onThemeChanged: _handleThemeChanged,
-      onLocaleChanged: _handleLocaleChanged,
-      initialIndex: initialIndex,
-      initialCourseSlug: initialCourseSlug,
-      initialModuleKey: initialModuleKey,
-      appTitle: widget.title,
-      visibleIndices: widget.visibleIndices,
-    );
-  }
+  // A cold note URL opens over a shell. Resolve the active shell only
+  // after its session is restored, so private and folder deep links use
+  // the same identity, reading library and API endpoint as the feed.
+  final _shells = <GlobalKey<_AppShellState>>[];
+
+  _AppShellState? _currentShell() =>
+      _shells.reversed.map((key) => key.currentState).nonNulls.firstOrNull;
 
   Route<dynamic> _generateRoute(RouteSettings settings) {
     final name = settings.name ?? '/';
@@ -147,10 +146,9 @@ class _NotechondriaAppState extends State<NotechondriaApp> {
       return MaterialPageRoute<void>(
         settings: settings,
         builder: (_) => _NoteRoutePage(
-          client: _client,
           localFolder: _localFolder,
           noteUuid: segments[1],
-          token: args['token']?.toString(),
+          shell: _currentShell,
           preloaded: args['note'] is Map
               ? Map<String, dynamic>.from(args['note'] as Map)
               : null,
@@ -159,6 +157,7 @@ class _NotechondriaAppState extends State<NotechondriaApp> {
     }
     // Tab / course-detail routes resolve to the shell.
     var tab = widget.initialIndex;
+    var feedTab = KnowledgeTab.feed;
     String? courseSlug;
     String? moduleKey;
     if (segments.isNotEmpty) {
@@ -175,8 +174,11 @@ class _NotechondriaAppState extends State<NotechondriaApp> {
             moduleKey = segments[3];
           }
           break;
-        case 'activity':
-          tab = 3;
+        case 'topics':
+        case 'history':
+        case 'bookmarks':
+          tab = 0;
+          feedTab = KnowledgeTab.values.byName(segments.first);
           break;
         case 'settings':
           tab = 4;
@@ -185,13 +187,26 @@ class _NotechondriaAppState extends State<NotechondriaApp> {
           tab = 0;
       }
     }
-    return MaterialPageRoute<void>(
+    final key = GlobalKey<_AppShellState>();
+    final route = MaterialPageRoute<void>(
       settings: settings,
-      builder: (_) => _buildShell(
-          initialIndex: tab,
-          initialCourseSlug: courseSlug,
-          initialModuleKey: moduleKey),
+      builder: (_) => AppShell(
+        key: key,
+        client: _client,
+        localFolder: _localFolder,
+        onThemeChanged: _handleThemeChanged,
+        onLocaleChanged: _handleLocaleChanged,
+        initialIndex: tab,
+        initialTab: feedTab,
+        initialCourseSlug: courseSlug,
+        initialModuleKey: moduleKey,
+        appTitle: widget.title,
+        visibleIndices: widget.visibleIndices,
+      ),
     );
+    _shells.add(key);
+    route.completed.whenComplete(() => _shells.remove(key));
+    return route;
   }
 
   List<Route<dynamic>> _generateInitialRoutes(String initialRoute) {
@@ -220,10 +235,11 @@ class AppShell extends StatefulWidget {
     this.onThemeChanged,
     this.onLocaleChanged,
     this.initialIndex = 0,
+    this.initialTab = KnowledgeTab.feed,
     this.initialCourseSlug,
     this.initialModuleKey,
     this.appTitle = 'Notechondria',
-    this.visibleIndices = const <int>[0, 1, 2, 3, 4],
+    this.visibleIndices = const <int>[0, 1, 2, 4],
     this.localFolder,
   });
 
@@ -237,6 +253,8 @@ class AppShell extends StatefulWidget {
   /// root `MaterialApp` can rebuild with the chosen locale.
   final void Function(String locale)? onLocaleChanged;
   final int initialIndex;
+
+  final KnowledgeTab initialTab;
 
   /// Deep-link target from a `#/courses/<slug>` URL: after boot, the shell
   /// opens this course on the Course tab (best-effort — unknown slugs just
@@ -396,6 +414,7 @@ class _AppShellState extends State<AppShell>
   bool _isLoading = true;
   bool _showSplash = true;
   String? _errorMessage;
+  String? _sessionRestoreError;
 
   /// Cause of a startup step that threw; while set, `build` shows the
   /// shared `StartupFailureView` instead of the shell.
@@ -425,39 +444,25 @@ class _AppShellState extends State<AppShell>
   bool _courseNotesHasMore = false;
   int _courseNotesOffset = 0;
   bool _courseNotesLoadingMore = false;
-  List<Map<String, dynamic>> _learnerNotes = const [];
+  final _discover = _PortalFeed(scope: 'all');
+  final _mine = _PortalFeed(scope: 'personal');
+  late KnowledgeTab _activeTab = widget.initialTab;
+  final _readerReady = Completer<void>();
+  bool _composing = false;
+  String _pendingPost = '';
+  int _loadGeneration = 0;
+  int _courseGeneration = 0;
+  bool _courseOpen = false;
   List<Map<String, dynamic>> _localDrafts = const [];
   List<Map<String, dynamic>> _deletedNotes = const [];
   // Client-side recycle bin; see editor_app for the contract.
   List<Map<String, dynamic>> _localTrashedDrafts = const [];
   List<Map<String, dynamic>> _localTrashedCourses = const [];
-  List<Map<String, dynamic>> _activity = const [];
-  List<Map<String, dynamic>> _plannerEvents = const [];
-  // Signed-out / offline planner events, persisted per device
-  // (_LocalAppStore.saveEvents). Merged into the Activity calendar and
-  // todo board next to cloud events; never auto-synced.
-  List<Map<String, dynamic>> _localEvents = const [];
-  List<Map<String, dynamic>> _calendarFeeds = const [];
-  Map<String, dynamic>? _activityWeek;
   Map<String, dynamic>? _selectedCourse;
   Map<String, dynamic>? _selectedNote;
   Map<String, dynamic> _localSettings = _LocalAppStore.defaultSettings();
   Map<String, dynamic> _localStats = _LocalAppStore.defaultStats();
   Map<String, dynamic> _localCache = _LocalAppStore.defaultCache();
-  DateTime _activityWeekStart = _dateOnly(DateTime.now());
-  // Number of days the horizontal activity calendar pulls + renders. The
-  // 3-day / 1-week / 1-month range selector swaps this; the backend clamps
-  // it to {3, 7, 30}.
-  int _activityRangeDays = 7;
-  // Learner / public-notes feed filters. `_learnerScope` is one of
-  // public | private | all (signed-in only; guests are forced to public);
-  // `_learnerSort` is newest | oldest | popular; `_learnerWindow` is a
-  // recency bound 3 | 7 | 30 | 365 | all.
-  String _learnerScope = 'public';
-  String _learnerSort = 'newest';
-  String _learnerWindow = 'all';
-  bool _hasMoreLearnerNotes = true;
-  bool _isLoadingMoreNotes = false;
   bool _coursePanelExpanded = true;
   bool _whatsNewPromptShown = false;
   Timer? _splashTimer;
@@ -474,104 +479,57 @@ class _AppShellState extends State<AppShell>
   DateTime? _startupHandshakeReuseUntil;
   final ValueNotifier<String> _splashStatus =
       ValueNotifier<String>('Starting portal');
-  int _learnerNotesOffset = 0;
-  String _learnerSearchQuery = '';
-
   HttpNotechondriaClient? get _httpClient =>
       widget.client is HttpNotechondriaClient
           ? widget.client as HttpNotechondriaClient
           : null;
 
-  static const List<String> _titles = [
-    'Front page',
-    'Learner',
-    'Course',
-    'Activity',
-    'Settings',
-  ];
+  static const _tabs = {
+    0: (Icons.explore_outlined, '/'),
+    1: (Icons.menu_book_outlined, '/notes'),
+    2: (Icons.school_outlined, '/courses'),
+    4: (Icons.settings_outlined, '/settings'),
+  };
 
-  static const List<NavigationDestination> _destinations = [
-    NavigationDestination(icon: Icon(Icons.home_outlined), label: 'Front page'),
-    NavigationDestination(
-        icon: Icon(Icons.menu_book_outlined), label: 'Learner'),
-    NavigationDestination(icon: Icon(Icons.school_outlined), label: 'Course'),
-    NavigationDestination(
-        icon: Icon(Icons.timeline_outlined), label: 'Activity'),
-    NavigationDestination(
-        icon: Icon(Icons.settings_outlined), label: 'Settings'),
-  ];
-
-  // `_titles`/`_destinations` stay const for index math + icons; the
-  // human-visible labels are resolved per-locale here so the nav rail and
-  // bottom bar localize like the rest of the shell.
-  String _navTitle(AppLocalizations l10n, int index) {
-    switch (index) {
-      case 0:
-        return l10n.navFrontPage;
-      case 1:
-        return l10n.navLearner;
-      case 2:
-        return l10n.navCourse;
-      case 3:
-        return l10n.navActivity;
-      case 4:
-        return l10n.navSettings;
-      default:
-        return _titles[index];
-    }
-  }
+  String _navTitle(AppLocalizations l10n, int index) => switch (index) {
+        0 => l10n.navFrontPage,
+        1 => l10n.navLearner,
+        2 => l10n.navCourse,
+        _ => l10n.navSettings,
+      };
 
   List<int> get _visibleIndices {
-    final visible = widget.visibleIndices
-        .where((index) => index >= 0 && index < _titles.length)
-        .toList(growable: false);
-    return visible.isEmpty
-        ? List<int>.generate(_titles.length, (i) => i)
-        : visible;
+    final visible = widget.visibleIndices.where(_tabs.containsKey).toSet();
+    return (visible.isEmpty ? _tabs.keys : visible).toList(growable: false);
   }
-
-  int get _selectedNavIndex {
-    final idx = _visibleIndices.indexOf(_selectedIndex);
-    return idx >= 0 ? idx : 0;
-  }
-
-  /// URL path for each tab index — keeps the address bar in sync with the
-  /// active tab so every tab has a unique, shareable URL.
-  static const List<String> _tabPaths = [
-    '/',
-    '/notes',
-    '/courses',
-    '/activity',
-    '/settings',
-  ];
 
   void _syncTabUrl() {
-    final index = _selectedIndex.clamp(0, _tabPaths.length - 1);
-    url_strategy.replaceBrowserPath(_tabPaths[index]);
+    if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+    final path = _selectedIndex == 0 && _activeTab != KnowledgeTab.feed
+        ? '/${_activeTab.name}'
+        : _tabs[_selectedIndex]!.$2;
+    url_strategy.replaceBrowserPath(path);
   }
 
   void _selectActualIndex(int index) {
     setState(() {
+      if (index == 0 && _selectedIndex == 0) _activeTab = KnowledgeTab.feed;
+      if (index == 2) _courseOpen = false;
       _selectedIndex = index;
     });
     _syncTabUrl();
+    if (index == 0 || index == 1) {
+      final feed = index == 0 ? _discover : _mine;
+      if (!feed.loaded && !feed.loading) unawaited(_loadFeed(feed));
+    }
   }
-
-  void _handleVisibleDestinationSelected(int visibleIndex) {
-    final actual = _visibleIndices[visibleIndex];
-    _selectActualIndex(actual);
-  }
-
-  bool _showWidePageHeader(int index) => index == 4;
-
-  bool _showCompactPageHeader(int index) => index != 3;
 
   @override
   void initState() {
     super.initState();
-    final clamped = widget.initialIndex.clamp(0, _titles.length - 1);
-    _selectedIndex =
-        _visibleIndices.contains(clamped) ? clamped : _visibleIndices.first;
+    _selectedIndex = _visibleIndices.contains(widget.initialIndex)
+        ? widget.initialIndex
+        : _visibleIndices.first;
     // Route the HTTP client's per-request DEBUG logs into the shared
     // DebugLogController so every request/response pair is visible in
     // the Debug log card.
@@ -600,16 +558,6 @@ class _AppShellState extends State<AppShell>
     super.dispose();
   }
 
-  // Snapshot lives in `core/snapshot.dart`.
-
-  // `_loadLocalState` lives in `core/load_local_state.dart`.
-
-  // Persist helpers live in `core/local_persist.dart`.
-
-  // Starter lives in `core/local_starter.dart`.
-
-  // Course helpers live in `core/course_helpers.dart`.
-
   List<Map<String, dynamic>> _localNotesForCourse(Map<String, dynamic> course) {
     final localId = (course['id'] as num?)?.toInt();
     final syncedId = (course['synced_course_id'] as num?)?.toInt();
@@ -625,36 +573,6 @@ class _AppShellState extends State<AppShell>
         .map((item) => Map<String, dynamic>.from(item))
         .toList(growable: false);
   }
-
-  // `_loadInitialData` lives in `core/initial_data.dart`.
-
-  // Draft helpers live in `core/draft_helpers.dart`.
-
-  // Note loading lives in `core/note_loading.dart`.
-
-  // Settings helpers live in `core/settings_helpers.dart`.
-
-  // applyAuthPayload + logout moved into the shared
-  // AppShellSessionMixin (notechondria_shared 0.1.82). Per-app
-  // wiring (clearAppSpecificSessionFields resets _plannerEvents)
-  // is at the top of this class. _parseUpdatedAt was inlined into
-  // the mixin too — same body in all three apps.
-
-  // Settings comparers live in `core/settings_comparers.dart`.
-
-  // Draft sync lives in `core/draft_sync.dart`.
-
-  // Settings actions live in `core/settings_actions.dart`.
-
-  // Local course/draft builders live in `core/local_course_builders.dart`.
-
-  // Note CRUD lives in `core/note_crud.dart`.
-
-  // Calendar actions live in `core/calendar.dart`.
-
-  // Note-sessions live in `core/note_sessions.dart`.
-
-  // Maintenance lives in `core/maintenance_actions.dart`.
 
   @override
   Widget build(BuildContext context) {
@@ -682,8 +600,11 @@ class _AppShellState extends State<AppShell>
       // A user-chosen startup image (Preferences → Startup image; local
       // upload or remote URL) replaces the default reactor splash. It
       // spans the screen with a fixed aspect ratio (BoxFit.cover).
-      final splashLocal = _localSettings['splash_image_local']?.toString() ?? '';
-      final splashUrl = _localSettings['splash_image_url']?.toString() ?? '';
+      final splashLocal =
+          _localSettings['splash_image_local']?.toString() ?? '';
+      final splashUrl = inFolderMode
+          ? ''
+          : _localSettings['splash_image_url']?.toString() ?? '';
       final useCustomSplash = splashLocal.isNotEmpty || splashUrl.isNotEmpty;
       return Stack(
         children: [
@@ -724,25 +645,61 @@ class _AppShellState extends State<AppShell>
 
   Widget _buildCompactScaffold(BuildContext context) {
     final l10n = AppLocalizations.of(context);
+    final visible = _visibleIndices;
     return Scaffold(
       appBar: AppBar(
-        elevation: 0,
-        title: _showCompactPageHeader(_selectedIndex)
-            ? Text(_navTitle(l10n, _selectedIndex))
-            : null,
-        backgroundColor: Colors.transparent,
+        toolbarHeight: 52,
+        titleSpacing: 16,
+        title: Text(
+          _selectedIndex == 0
+              ? l10n.appNamePortal
+              : _navTitle(l10n, _selectedIndex),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w700),
+        ),
+        actions: [
+          if (_selectedIndex == 0 || _selectedIndex == 1) ...[
+            IconButton(
+              tooltip: l10n.feedImportMarkdown,
+              icon: const Icon(Icons.file_upload_outlined),
+              onPressed: _importMarkdownNote,
+            ),
+            Padding(
+              padding: const EdgeInsets.only(right: 10),
+              child: IconButton.filled(
+                key: const Key('learner-add-note-fab'),
+                tooltip: l10n.feedComposerCreate,
+                onPressed: _composing ? null : _composeNote,
+                icon: Icon(Icons.edit_outlined,
+                    color: Theme.of(context).colorScheme.onPrimary),
+              ),
+            ),
+          ],
+        ],
       ),
-      body: _buildBody(),
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: _selectedNavIndex,
-        onDestinationSelected: _handleVisibleDestinationSelected,
-        destinations: _visibleIndices
-            .map((index) => NavigationDestination(
-                  icon: _destinations[index].icon,
-                  label: _navTitle(l10n, index),
-                ))
-            .toList(growable: false),
-      ),
+      body: SafeArea(
+          top: false, bottom: visible.length == 1, child: _buildBody()),
+      bottomNavigationBar:
+          visible.length < 2 || MediaQuery.viewInsetsOf(context).bottom > 0
+              ? null
+              : NavigationBar(
+                  height: 64,
+                  labelBehavior: MediaQuery.sizeOf(context).width < 350 ||
+                          MediaQuery.textScalerOf(context).scale(12) > 16
+                      ? NavigationDestinationLabelBehavior.onlyShowSelected
+                      : NavigationDestinationLabelBehavior.alwaysShow,
+                  selectedIndex: visible.indexOf(_selectedIndex),
+                  onDestinationSelected: (index) =>
+                      _selectActualIndex(visible[index]),
+                  destinations: [
+                    for (final index in visible)
+                      NavigationDestination(
+                        icon: Icon(_tabs[index]!.$1),
+                        label: _navTitle(l10n, index),
+                      ),
+                  ],
+                ),
     );
   }
 
@@ -783,6 +740,23 @@ class _AppShellState extends State<AppShell>
                       ],
                     ),
                   ),
+                  if (_visibleIndices.contains(1)) ...[
+                    Padding(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 16, vertical: 8),
+                      child: FilledButton.icon(
+                        key: const Key('learner-add-note-fab'),
+                        icon: const Icon(Icons.edit_outlined),
+                        label: Text(l10n.feedComposerCreate),
+                        onPressed: _composing ? null : _composeNote,
+                      ),
+                    ),
+                    TextButton.icon(
+                      icon: const Icon(Icons.file_upload_outlined),
+                      label: Text(l10n.feedImportMarkdown),
+                      onPressed: _importMarkdownNote,
+                    ),
+                  ],
                   Expanded(
                     child: Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 12),
@@ -791,7 +765,7 @@ class _AppShellState extends State<AppShell>
                           for (final index
                               in _visibleIndices.where((index) => index != 4))
                             SidebarItem(
-                              icon: (_destinations[index].icon as Icon).icon!,
+                              icon: _tabs[index]!.$1,
                               label: _navTitle(l10n, index),
                               selected: _selectedIndex == index,
                               onTap: () => _selectActualIndex(index),
@@ -829,7 +803,7 @@ class _AppShellState extends State<AppShell>
                       padding: const EdgeInsets.fromLTRB(12, 0, 12, 16),
                       child: SidebarItem(
                         icon: Icons.settings_outlined,
-                        label: 'Settings',
+                        label: l10n.navSettings,
                         selected: _selectedIndex == 4,
                         onTap: () => _selectActualIndex(4),
                       ),
@@ -841,7 +815,7 @@ class _AppShellState extends State<AppShell>
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  if (_showWidePageHeader(_selectedIndex))
+                  if (_selectedIndex == 4)
                     Padding(
                       padding: const EdgeInsets.fromLTRB(24, 24, 24, 0),
                       child: Text(
@@ -863,60 +837,43 @@ class _AppShellState extends State<AppShell>
   }
 
   Widget _buildBody() {
-    return AnimatedSwitcher(
-      duration: const Duration(milliseconds: 250),
-      child: SelectionArea(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            VersionUpdateBanner(
-              frontendVersion: _kAppVersion,
-              probe: _probeBackendVersion,
-            ),
-            // Never under the splash: one loading surface at a time.
-            if (_isLoading && !_showSplash)
-              const LinearProgressIndicator(minHeight: 2),
-            if (_errorMessage != null)
-              LoadErrorBanner(
-                message: _errorMessage!,
-                source: 'Portal.Startup/initial_data',
-                onWorkOffline: !inFolderMode &&
-                        _localSettings['offline_mode'] != true
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        VersionUpdateBanner(
+          frontendVersion: _kAppVersion,
+          probe: _probeBackendVersion,
+        ),
+        // Never under the splash: one loading surface at a time.
+        if (_isLoading &&
+            !_showSplash &&
+            !_discover.loading &&
+            !_mine.loading &&
+            !_courseNotesLoading)
+          const LinearProgressIndicator(minHeight: 2),
+        if (_errorMessage != null)
+          LoadErrorBanner(
+            message: _errorMessage!,
+            source: 'Portal.Startup/initial_data',
+            onWorkOffline:
+                !inFolderMode && _localSettings['offline_mode'] != true
                     ? _workOffline
                     : null,
-                onRetry: _retryStartup,
-                onDismiss: () => setState(() => _errorMessage = null),
-              ),
-            Expanded(
-              child: AnimatedSwitcher(
-                duration: const Duration(milliseconds: 300),
-                switchInCurve: Curves.easeOut,
-                switchOutCurve: Curves.easeIn,
-                transitionBuilder: (child, animation) {
-                  return FadeTransition(
-                    opacity: animation,
-                    child: SlideTransition(
-                      position: Tween<Offset>(
-                        begin: const Offset(0.03, 0),
-                        end: Offset.zero,
-                      ).animate(animation),
-                      child: child,
-                    ),
-                  );
-                },
-                child: KeyedSubtree(
-                  key: ValueKey<int>(_selectedIndex),
-                  child: _buildPage(),
-                ),
-              ),
+            onRetry: _retryStartup,
+            onDismiss: () => setState(() => _errorMessage = null),
+          ),
+        Expanded(
+          child: AnimatedSwitcher(
+            duration: const Duration(milliseconds: 140),
+            switchInCurve: Curves.easeOut,
+            switchOutCurve: Curves.easeIn,
+            child: KeyedSubtree(
+              key: ValueKey<int>(_selectedIndex),
+              child: _buildPage(),
             ),
-          ],
+          ),
         ),
-      ),
+      ],
     );
-  }
-
-  void _handleDestinationSelected(int index) {
-    _selectActualIndex(index);
   }
 }

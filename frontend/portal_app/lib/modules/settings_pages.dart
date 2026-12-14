@@ -1,20 +1,6 @@
 part of notechondria_frontend;
 
-/// Apple-style two-level Settings sub-pages for the portal. Each
-/// page is a pushed `MaterialPageRoute` opened by a row tap on the
-/// top-level `_SettingsPage`. Pages reuse the parent's
-/// `_SettingsPageState` to read + mutate shared fields like
-/// `_editorMode`, `_themePreset`, `_themeMode`, and
-/// `_apiBaseController`. They take the parent state as a constructor
-/// argument because `Navigator.push` builds the new route in a fresh
-/// widget subtree that doesn't have the parent's `State` ancestor
-/// available via `findAncestorStateOfType`. Mirrors the editor's
-/// `frontend/editor_app/lib/modules/settings_pages.dart` pattern.
-
-/// Subpage 1 — Personal information. Avatar + username + motto +
-/// social link. Hosts an explicit Save / Cancel row tied to the
-/// parent's `_submitSettings` so the user can commit profile edits
-/// without backing out to the top-level Settings page.
+/// Settings routes share the parent editor and feedback state.
 class _PersonalInformationPage extends StatefulWidget {
   const _PersonalInformationPage({required this.parent});
 
@@ -292,8 +278,7 @@ class _PortalPreferencesPageState extends State<_PortalPreferencesPage> {
   /// rebuild. Mirrors the editor's `_localeOverride`.
   String? _localeOverride;
 
-  late final TextEditingController _splashUrlController =
-      TextEditingController(
+  late final TextEditingController _splashUrlController = TextEditingController(
     text: widget.parent.widget.localSettings['splash_image_url']?.toString() ??
         '',
   );
@@ -375,9 +360,8 @@ class _PortalPreferencesPageState extends State<_PortalPreferencesPage> {
                     )),
                     trailing: const Icon(Icons.chevron_right),
                     onTap: () async {
-                      final current = _localeOverride ??
-                          p.widget.currentLocale ??
-                          'system';
+                      final current =
+                          _localeOverride ?? p.widget.currentLocale ?? 'system';
                       final picked = await _pickLocale(context, current);
                       if (picked != null) {
                         await p.widget.onSetLocale!(picked);
@@ -424,8 +408,8 @@ class _PortalPreferencesPageState extends State<_PortalPreferencesPage> {
                           onPressed: () => _saveSplashUrl(p),
                         ),
                         OutlinedButton.icon(
-                          icon: const Icon(Icons.upload_file_outlined,
-                              size: 18),
+                          icon:
+                              const Icon(Icons.upload_file_outlined, size: 18),
                           label: const Text('Upload image (≤50 MB)'),
                           onPressed: () => _uploadSplashImage(p),
                         ),
@@ -451,7 +435,8 @@ class _PortalPreferencesPageState extends State<_PortalPreferencesPage> {
   }
 
   String _splashImageLabel(_SettingsPageState p) {
-    final local = p.widget.localSettings['splash_image_local']?.toString() ?? '';
+    final local =
+        p.widget.localSettings['splash_image_local']?.toString() ?? '';
     final url = p.widget.localSettings['splash_image_url']?.toString() ?? '';
     if (local.isNotEmpty) return 'Custom uploaded image';
     if (url.isNotEmpty) return url;
@@ -470,19 +455,17 @@ class _PortalPreferencesPageState extends State<_PortalPreferencesPage> {
 
   Future<void> _uploadSplashImage(_SettingsPageState p) async {
     final file = await openFile(
-      acceptedTypeGroups: const [
-        XTypeGroup(
-          label: 'Images',
-          extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp'],
-        ),
-      ],
+      acceptedTypeGroups: imageFileTypes(allowGif: true),
     );
     if (file == null) return;
     final bytes = await file.readAsBytes();
     if (bytes.lengthInBytes > 50 * 1024 * 1024) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-            content: Text('Startup image not set: file exceeds 50 MB.')));
+        showCopyableSnackBar(
+          context,
+          'Startup image not set: Portal.UI/splash.upload — file exceeds 50 MB.',
+          isError: true,
+        );
       }
       return;
     }
@@ -610,11 +593,7 @@ class _PortalPreferencesPageState extends State<_PortalPreferencesPage> {
   }
 }
 
-/// Subpage 6 — Backend settings. Offline-mode toggle plus the
-/// experimental GitHub Sync card when authenticated. Portal has no
-/// version-readout / handshake-info endpoints today so this page is
-/// intentionally sparse — the spec called those out as future
-/// additions; the page is in place so they have a home.
+/// Backend address and offline mode.
 class _BackendSettingsPage extends StatefulWidget {
   const _BackendSettingsPage({required this.parent});
 
@@ -708,10 +687,6 @@ class _BackendSettingsPageState extends State<_BackendSettingsPage> {
             _SettingsCaption(
               text: l10n.settingsApiBaseApplyLockedCaption,
             ),
-            if (p.widget.githubSyncCardBuilder != null) ...[
-              const SizedBox(height: 16),
-              p.widget.githubSyncCardBuilder!(),
-            ],
           ],
         ),
       ),
@@ -799,12 +774,7 @@ class _StorageUsageSectionState extends State<_StorageUsageSection> {
   }
 }
 
-/// Subpage 7 — Local data. Sync, pull, clear cache, clear data,
-/// export, import, restore templates. Mirrors the editor's
-/// `_LocalDataPage` but keeps portal's `onClearLocalCache` row
-/// (editor doesn't have it) and the admin-only template restore
-/// (editor moves this to Developer; portal currently surfaces it
-/// inline when admin).
+/// Browser data management. Folder backups live on the folder card.
 class _LocalDataPage extends StatelessWidget {
   const _LocalDataPage({required this.parent});
 
@@ -822,7 +792,11 @@ class _LocalDataPage extends StatelessWidget {
           padding: const EdgeInsets.all(16),
           children: [
             _FeedbackBanner(parent: p),
-            // Storage usage — local-data breakdown + browser quota.
+            LocalArchiveActions(
+              onExport: p.widget.onExportLocalData,
+              onRestore: p.widget.onRestoreFromLocalImport,
+            ),
+            const SizedBox(height: 12),
             _StorageUsageSection(
               backendHost: _hostOf(
                 p.widget.apiBaseUrl ?? p.widget.localSettings['api_base_url'],
@@ -842,30 +816,6 @@ class _LocalDataPage extends StatelessWidget {
                   ),
                 ),
               ),
-            ),
-            const SizedBox(height: 16),
-            _SettingsGroupCard(
-              children: [
-                if (p.widget.onExportLocalData != null)
-                  ListTile(
-                    leading: const Icon(Icons.file_download_outlined),
-                    title: Text(l10n.settingsDownloadLocalData),
-                    subtitle: Text(l10n.settingsDownloadLocalDataSubtitle),
-                    trailing: const Icon(Icons.chevron_right),
-                    onTap: p.widget.onExportLocalData,
-                  ),
-                if (p.widget.onExportLocalData != null &&
-                    p.widget.onRestoreFromLocalImport != null)
-                  const Divider(height: 0, indent: 16, endIndent: 16),
-                if (p.widget.onRestoreFromLocalImport != null)
-                  ListTile(
-                    leading: const Icon(Icons.file_upload_outlined),
-                    title: Text(l10n.settingsRestoreLocalArchive),
-                    subtitle: Text(l10n.settingsRestoreLocalArchiveSubtitle),
-                    trailing: const Icon(Icons.chevron_right),
-                    onTap: p.widget.onRestoreFromLocalImport,
-                  ),
-              ],
             ),
             const SizedBox(height: 16),
             _SettingsGroupCard(
@@ -934,28 +884,6 @@ class _LocalDataPage extends StatelessWidget {
                 ),
               ],
             ),
-            if (p._isAdmin) ...[
-              const SizedBox(height: 16),
-              _SettingsGroupCard(
-                children: [
-                  ListTile(
-                    leading: Icon(
-                      Icons.science_outlined,
-                      color: Theme.of(context).colorScheme.tertiary,
-                    ),
-                    title: Text(l10n.settingsRestoreTemplateCourses),
-                    subtitle: Text(l10n.settingsRestoreTemplateCoursesSubtitle),
-                    trailing: const Icon(Icons.chevron_right),
-                    onTap: () => p._runMaintenanceAction(
-                        p.widget.onRestoreTemplateCourses),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 4),
-              _SettingsCaption(
-                text: l10n.settingsRestoreTemplateCoursesCaption,
-              ),
-            ],
           ],
         ),
       ),
@@ -1000,13 +928,18 @@ class _RecycleBinPage extends StatelessWidget {
                   const Divider(height: 0, indent: 16, endIndent: 16),
                 ListTile(
                   leading: const Icon(Icons.delete_sweep_outlined),
-                  title: Text(l10n.settingsCloudRecycleBin),
+                  title: Text(p._inFolderMode
+                      ? l10n.libraryFolder
+                      : l10n.settingsCloudRecycleBin),
                   subtitle: Text(
-                    p._isAuthenticated
-                        ? l10n.settingsCloudRecycleCount(
-                            p.widget.deletedNotes.length,
-                          )
-                        : l10n.settingsCloudRecycleSignIn,
+                    p._inFolderMode
+                        ? l10n.settingsLocalRecycleCount(
+                            p.widget.deletedNotes.length)
+                        : p._isAuthenticated
+                            ? l10n.settingsCloudRecycleCount(
+                                p.widget.deletedNotes.length,
+                              )
+                            : l10n.settingsCloudRecycleSignIn,
                   ),
                   trailing: const Icon(Icons.chevron_right),
                   onTap: p._isAuthenticated ? p._openRecycleBinDialog : null,
@@ -1019,11 +952,3 @@ class _RecycleBinPage extends StatelessWidget {
     );
   }
 }
-
-// 0.1.116: `_DebugPage` removed along with its menu-row entry in
-// `settings.dart`. The inline Debug log card on the main Settings
-// scroll (`_buildInlineDebugCard`, since 0.1.105) now owns the only
-// debug surface, matching the editor app's pattern. Both the focused
-// subpage and its menu row were carrying the same `DebugLogCard` /
-// fallback widget — keeping them in lockstep was busywork. Restore
-// from git history if a future surface needs a focused debug page.

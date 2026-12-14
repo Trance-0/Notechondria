@@ -8,17 +8,19 @@ extension _AppShellMaintenanceX on _AppShellState {
       return;
     }
     if (noteId < 0) {
+      await _moveDraftToLocalTrash(note);
       _localDrafts = _localDrafts
           .where((item) => item['id'] != noteId)
           .toList(growable: false);
       await persistLocalDrafts();
+      await knowledgeLibrary.forget(note);
       refreshState();
       log(
         level: DebugLogLevel.info,
         source: 'Portal.Sync.Notes/delete_local',
         message: "Local draft deleted: "
             "Portal.Sync.Notes/delete_local \u2014 "
-            "'${note['title']}' removed from offline store.",
+            "'${note['title']}' moved to this device's recycle bin.",
       );
       return;
     }
@@ -31,16 +33,17 @@ extension _AppShellMaintenanceX on _AppShellState {
       );
     }
     await widget.client.deleteNote(token, noteId);
+    if (!mounted || token != _token) return;
+    _updateFeeds(note, remove: true);
+    await knowledgeLibrary.forget(note);
     _deletedNotes = await widget.client.getDeletedNotes(token);
-    await _loadLearnerNotes(reset: true, query: _learnerSearchQuery);
-    await _refreshFrontPageData();
     refreshState();
     log(
       level: DebugLogLevel.info,
       source: 'Portal.Sync.Notes/delete',
       message: "Note moved to recycle bin: "
           "Portal.Sync.Notes/delete \u2014 "
-          "'${note['title']}' soft-deleted on server.",
+          "'${note['title']}' moved to the recycle bin.",
     );
   }
 
@@ -59,7 +62,10 @@ extension _AppShellMaintenanceX on _AppShellState {
     }
     await widget.client.restoreDeletedNote(token, noteId);
     _deletedNotes = await widget.client.getDeletedNotes(token);
-    await _loadLearnerNotes(reset: true, query: _learnerSearchQuery);
+    if (mounted && token == _token) {
+      _mine.loaded = _discover.loaded = false;
+      await _loadFeed(_selectedIndex == 1 ? _mine : _discover);
+    }
     refreshState();
     log(
       level: DebugLogLevel.info,
@@ -85,7 +91,7 @@ extension _AppShellMaintenanceX on _AppShellState {
       level: DebugLogLevel.info,
       source: 'Portal.Sync.Notes/empty_trash',
       message: 'Recycle bin emptied: Portal.Sync.Notes/empty_trash \u2014 '
-          'all soft-deleted notes purged on the server.',
+          'all notes in the recycle bin removed.',
     );
   }
 
@@ -106,7 +112,7 @@ extension _AppShellMaintenanceX on _AppShellState {
               'Portal.Sync.Courses/push \u2014 '
               "'${course['title']}' "
               '(${error.toString().replaceFirst('Exception: ', '')}). '
-              'Kept locally; will retry on next sync.',
+              'The local copy is still available on this device.',
         );
       }
     }
@@ -131,7 +137,7 @@ extension _AppShellMaintenanceX on _AppShellState {
               'Portal.Sync.Notes/push \u2014 '
               "'${draft['title']}' "
               '($cause). '
-              'Kept locally; will retry on next sync.',
+              'The local copy is still available on this device.',
         );
         _localDrafts = _localDrafts
             .map((item) => item['id'] == draft['id']
@@ -185,10 +191,16 @@ extension _AppShellMaintenanceX on _AppShellState {
       await _syncAllLocalCourses();
       await _syncAllLocalDrafts();
       await _loadInitialData();
-      const feedback = ActionFeedback(
-          message: 'Local data synced: '
-              'Portal.Sync.Notes/push_all \u2014 '
-              'all local courses and drafts pushed to cloud.');
+      final failed = _localDrafts.where((draft) =>
+          draft['last_sync_error'] != null).toList();
+      final feedback = _localCourses.isNotEmpty || failed.isNotEmpty
+          ? ActionFeedback(
+              message: 'Some items remain on this device: '
+                  'Portal.Sync.Notes/push_all — '
+                  '${_localCourses.length} courses, ${failed.length} drafts. '
+                  '${failed.firstOrNull?['last_sync_error'] ?? ''}',
+              isError: true)
+          : const ActionFeedback(message: 'Local courses and notes synced.');
       if (announce) {
         showMessage(feedback.message);
       }
@@ -221,12 +233,13 @@ extension _AppShellMaintenanceX on _AppShellState {
   }
 
   Future<ActionFeedback> _clearLocalCache() async {
-    _localCache = _LocalAppStore.defaultCache();
+    _localCache = {..._LocalAppStore.defaultCache(), ..._archivedItems};
     _frontPage = _localCourses.isNotEmpty
         ? frontPageFallbackPayload(const [])
         : const <String, dynamic>{};
     _courses = const [];
-    _activity = const [];
+    _discover.clear();
+    _mine.clear();
     _courseNotes = isLocalCourse(_selectedCourse)
         ? _localNotesForCourse(_selectedCourse!)
         : const [];
@@ -251,7 +264,7 @@ extension _AppShellMaintenanceX on _AppShellState {
       source: 'Portal.LocalStore/clear_cache',
       message: 'Cached remote data cleared: '
           'Portal.LocalStore/clear_cache \u2014 '
-          'front-page/courses/activity wiped; local drafts untouched.',
+          'feed and courses cleared. Your local drafts are unchanged.',
     );
     return const ActionFeedback(
         message: 'Cached remote data cleared: '
@@ -262,7 +275,6 @@ extension _AppShellMaintenanceX on _AppShellState {
   Future<ActionFeedback> _clearLocalData() async {
     _localDrafts = const [];
     _localCourses = const [];
-    _localEvents = const [];
     _localTrashedDrafts = const [];
     _localTrashedCourses = const [];
     _selectedNote = null;
@@ -283,7 +295,6 @@ extension _AppShellMaintenanceX on _AppShellState {
     };
     await persistLocalDrafts();
     await persistLocalCourses();
-    await _LocalAppStore.saveEvents(const []);
     await _persistLocalTrashedDrafts();
     await _persistLocalTrashedCourses();
     await persistLocalStats();
@@ -300,97 +311,6 @@ extension _AppShellMaintenanceX on _AppShellState {
         message: 'Local data cleared: '
             'Portal.LocalStore/clear \u2014 '
             'local drafts and local courses removed.');
-  }
-
-  Future<void> _togglePlannerEventCompletion(
-      Map<String, dynamic> event, bool completed) async {
-    // Device-local events (created signed-out / offline) toggle in the
-    // local store; they never have a cloud row to PATCH.
-    if (event['is_local'] == true ||
-        event['id']?.toString().startsWith('local-') == true) {
-      final id = event['id']?.toString();
-      _localEvents = [
-        for (final e in _localEvents)
-          if (e['id']?.toString() == id)
-            {
-              ...e,
-              'is_completed': completed,
-              'completed_at': completed
-                  ? DateTime.now().toUtc().toIso8601String()
-                  : null,
-            }
-          else
-            e,
-      ];
-      await _LocalAppStore.saveEvents(_localEvents);
-      await _loadActivityWeek(startDate: _activityWeekStart);
-      refreshState();
-      return;
-    }
-    final token = _token;
-    if (token == null || token.isEmpty) {
-      throw Exception(
-        'Planner event not updated: '
-        'Portal.Sync.Events/toggle \u2014 '
-        'no cloud session; sign in first.',
-      );
-    }
-    await widget.client.updatePlannerEvent(token, event['id'] as int, {
-      'is_completed': completed,
-      'completed_at':
-          completed ? DateTime.now().toUtc().toIso8601String() : null,
-    });
-    await _loadActivityWeek(startDate: _activityWeekStart);
-    final refreshedEvents = await widget.client.getPlannerEvents(token);
-    _plannerEvents = refreshedEvents;
-    refreshState();
-    log(
-      level: DebugLogLevel.info,
-      source: 'Portal.Sync.Events/toggle',
-      message: 'Planner event ${completed ? "completed" : "reopened"}: '
-          'Portal.Sync.Events/toggle \u2014 '
-          '"${event['title']}" state updated on server.',
-    );
-  }
-
-  /// Applies a field patch to an existing planner event (used by the
-  /// hold-to-edit dialog). `changes` is a partial map of writable fields
-  /// (title, description, event_date, starts_at, ends_at, difficulty_weight,
-  /// recurrence_*). Mirrors the toggle path's local/cloud split.
-  Future<void> _updatePlannerEvent(
-      Map<String, dynamic> event, Map<String, dynamic> changes) async {
-    if (event['is_local'] == true ||
-        event['id']?.toString().startsWith('local-') == true) {
-      final id = event['id']?.toString();
-      _localEvents = [
-        for (final e in _localEvents)
-          if (e['id']?.toString() == id) {...e, ...changes} else e,
-      ];
-      await _LocalAppStore.saveEvents(_localEvents);
-      await _loadActivityWeek(startDate: _activityWeekStart);
-      refreshState();
-      return;
-    }
-    final token = _token;
-    if (token == null || token.isEmpty) {
-      throw Exception(
-        'Planner event not updated: '
-        'Portal.Sync.Events/edit — '
-        'no cloud session; sign in first.',
-      );
-    }
-    await widget.client.updatePlannerEvent(token, event['id'] as int, changes);
-    await _loadActivityWeek(startDate: _activityWeekStart);
-    final refreshedEvents = await widget.client.getPlannerEvents(token);
-    _plannerEvents = refreshedEvents;
-    refreshState();
-    log(
-      level: DebugLogLevel.info,
-      source: 'Portal.Sync.Events/edit',
-      message: 'Planner event edited: '
-          'Portal.Sync.Events/edit — '
-          '"${event['title']}" updated on server.',
-    );
   }
 
   Future<void> _subscribeToCourse(Map<String, dynamic> course) async {
@@ -476,11 +396,24 @@ extension _AppShellMaintenanceX on _AppShellState {
     }
   }
 
-  /// Owner-only course metadata update (title / description / colour hue)
-  /// used by the course-edit dialog. Refreshes the course list so the new
-  /// hue paints immediately on the calendar.
+  /// Update course metadata and refresh the selected course.
   Future<ActionFeedback> _updateCourseMeta(
       Map<String, dynamic> course, Map<String, dynamic> payload) async {
+    if (isLocalCourse(course)) {
+      final updated = {
+        ...course,
+        ...payload,
+        'last_edit': DateTime.now().toUtc().toIso8601String()
+      };
+      _localCourses = [
+        for (final row in _localCourses)
+          row['id'] == course['id'] ? updated : row,
+      ];
+      if (_selectedCourse?['id'] == course['id']) _selectedCourse = updated;
+      await persistLocalCourses();
+      refreshState();
+      return const ActionFeedback(message: 'Course updated.');
+    }
     final token = _token;
     if (token == null || token.isEmpty) {
       return const ActionFeedback(
@@ -558,60 +491,6 @@ extension _AppShellMaintenanceX on _AppShellState {
       return ActionFeedback(
           message:
               'Course not transferred: Portal.Sync.Courses/transfer — $cause.',
-          isError: true);
-    }
-  }
-
-  /// Creates a cloud course bound to a GitHub repo and imports its
-  /// markdown as the course content (create → PUT git binding → import).
-  /// One repo per course by design (the binding is a single field).
-  Future<ActionFeedback> _importCourseFromGit(
-    String title,
-    String description,
-    String repo, {
-    int? colorHue,
-  }) async {
-    final token = _token;
-    if (token == null || token.isEmpty) {
-      return const ActionFeedback(
-          message: 'Sign in to import a course from GitHub.', isError: true);
-    }
-    try {
-      final created = await widget.client.createCourse(token, {
-        'title': title.trim().isEmpty ? repo.split('/').last : title.trim(),
-        'description': description,
-        if (colorHue != null) 'color_hue': colorHue,
-      });
-      final courseId = (created['id'] as num?)?.toInt();
-      if (courseId == null) {
-        return const ActionFeedback(
-            message: 'Course created but no id returned.', isError: true);
-      }
-      await widget.client.setCourseGit(token, courseId, {
-        'repo': repo.trim(),
-        'branch': 'main',
-        'sync_enabled': false,
-      });
-      final summary = await widget.client.importCourseGit(token, courseId);
-      final refreshed = (await widget.client.getCourses(token: _token))
-          .map(decorateRemoteCourse)
-          .toList();
-      _courses = refreshed;
-      for (final course in refreshed) {
-        if ((course['id'] as num?)?.toInt() == courseId) {
-          await _selectCourse(course);
-          break;
-        }
-      }
-      final notes = (summary['note_count'] as num?)?.toInt() ?? 0;
-      final modules = (summary['modules'] as num?)?.toInt() ?? 0;
-      return ActionFeedback(
-          message: 'Imported $notes notes in $modules modules from $repo.');
-    } catch (error) {
-      final cause = error.toString().replaceFirst('Exception: ', '');
-      return ActionFeedback(
-          message: 'GitHub import failed: Portal.Sync.Courses/git_import — '
-              '$cause',
           isError: true);
     }
   }

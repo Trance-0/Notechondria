@@ -23,7 +23,6 @@ import 'core/url_strategy.dart'
 part 'app_shell.dart';
 part 'core/bootstrap.dart';
 part 'core/build_page.dart';
-part 'core/calendar.dart';
 part 'core/client.dart';
 part 'core/client_base.dart';
 part 'core/course_helpers.dart';
@@ -44,7 +43,6 @@ part 'core/logout.dart';
 part 'core/maintenance_actions.dart';
 part 'core/note_crud.dart';
 part 'core/note_loading.dart';
-part 'core/note_sessions.dart';
 part 'core/settings_actions.dart';
 part 'core/settings_comparers.dart';
 part 'core/settings_helpers.dart';
@@ -55,11 +53,8 @@ part 'components/avatar.dart';
 part 'components/custom_splash_overlay.dart';
 part 'components/note_viewer.dart';
 part 'components/note_route_page.dart';
-part 'modules/front.dart';
 part 'modules/learner.dart';
 part 'modules/course.dart';
-part 'modules/activity.dart';
-part 'modules/activity_week.dart';
 part 'modules/learner_note_editor.dart';
 part 'modules/note_metadata_dialog.dart';
 part 'modules/settings.dart';
@@ -78,9 +73,7 @@ void main() {
     buildApp: () => const NotechondriaApp(
       initialIndex: 0,
       title: 'Notechondria Portal',
-      // 0=Front page, 1=Learner (from editor), 2=Course (from planner),
-      // 3=Activity (from planner), 4=Settings. All five visible in portal.
-      visibleIndices: <int>[0, 1, 2, 3, 4],
+      visibleIndices: <int>[0, 1, 2, 4],
     ),
   );
 }

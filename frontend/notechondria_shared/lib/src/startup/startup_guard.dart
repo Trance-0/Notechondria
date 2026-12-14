@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 
 import '../components/startup_failure_view.dart';
 import '../l10n/app_localizations.dart';
+import '../utils/log_redaction.dart';
 
 /// Runs an app's root widget behind the shared startup guards so a Dart
 /// failure never leaves the page blank:
@@ -76,7 +77,7 @@ class StartupGuard {
     final previousFlutterError = FlutterError.onError;
     FlutterError.onError = (details) {
       debugPrint(
-        'Screen element not rendered: $appModule.UI/render \u2014 '
+        'Flutter operation failed: $appModule.UI/render \u2014 '
         '${_firstLine(details.exceptionAsString())} '
         '(library: ${details.library ?? 'unknown'}).',
       );
@@ -99,14 +100,14 @@ class StartupGuard {
     if (_firstFrameShown) {
       debugPrint(
         'Background task failed: $appModule.Startup/uncaught_error \u2014 '
-        '${_firstLine(error.toString())}.\n$stack',
+        '${_firstLine(error.toString())}.\n${redactLogText(stack.toString())}',
       );
       return;
     }
     debugPrint(
       '$appTitle cannot start: $appModule.Startup/zone \u2014 '
       '${_firstLine(error.toString())}. Showing the startup fallback '
-      'screen.\n$stack',
+      'screen.\n${redactLogText(stack.toString())}',
     );
     runApp(StartupFailureApp(
       title: appTitle,
@@ -205,6 +206,6 @@ class StartupErrorWidget extends StatelessWidget {
 }
 
 String _firstLine(String text) {
-  final line = text.trim().split('\n').first.trim();
+  final line = redactLogText(text.trim().split('\n').first.trim());
   return line.length <= 240 ? line : '${line.substring(0, 240)}...';
 }

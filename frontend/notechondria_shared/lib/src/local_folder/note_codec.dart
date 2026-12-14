@@ -7,6 +7,26 @@ import 'folder_layout.dart';
 /// The `nc-folder:` URL prefix the app uses for folder files (3.6).
 const String kFolderUrlPrefix = 'nc-folder:///';
 
+/// Folder-relative path of an `nc-folder:` URL, or null when [url] is not a
+/// folder URL, carries an invalid path, or points outside `assets/`. A query
+/// or fragment (`?v=...`, used to bust the image cache) is dropped.
+String? folderUrlPath(String url) {
+  var text = url.trim();
+  if (!text.startsWith(kFolderUrlPrefix)) return null;
+  text = text.substring(kFolderUrlPrefix.length);
+  final cut = text.indexOf(RegExp(r'[?#]'));
+  if (cut >= 0) text = text.substring(0, cut);
+  final String path;
+  try {
+    path = Uri.decodeComponent(text);
+    splitFolderPath(path, operation: 'read');
+  } on Object {
+    return null;
+  }
+  if (!path.startsWith('$kAssetsDir/')) return null;
+  return path;
+}
+
 /// Frontmatter keys in the order `github_sync._note_files` writes them.
 const List<String> kFrontmatterKeys = <String>[
   'title',

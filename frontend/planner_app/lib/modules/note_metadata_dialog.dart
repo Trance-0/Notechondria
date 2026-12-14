@@ -11,7 +11,6 @@ class _NoteMetadataDialog extends StatefulWidget {
     required this.onRestoreVersion,
     this.onUploadCover,
     this.onDeleteCover,
-    this.uncategorizedLabel = 'Inbox',
   });
 
   final Map<String, dynamic> note;
@@ -19,10 +18,6 @@ class _NoteMetadataDialog extends StatefulWidget {
   final Map<String, dynamic> metadata;
   final bool allowPublicToggle;
 
-  /// 0.1.120: per-account display label for the synthetic
-  /// uncategorized bucket (notes with `course_id == null`). Replaces
-  /// the old "No assigned course" placeholder.
-  final String uncategorizedLabel;
   final Future<List<Map<String, dynamic>>> Function(int noteId) onGetHistory;
   final Future<Map<String, dynamic>> Function(int noteId, int versionId)
       onRestoreVersion;
@@ -65,7 +60,9 @@ class _NoteMetadataDialogState extends State<_NoteMetadataDialog> {
     _coverUrl = widget.note['cover_image_url']?.toString();
     _historyFuture = widget.onGetHistory(widget.note['id'] as int);
     _customMetaController = CustomMetaController(
-      initialJson: widget.note['custom_meta']?.toString() ?? '',
+      initialJson:
+          (widget.metadata['custom_meta'] ?? widget.note['custom_meta'] ?? '')
+              .toString(),
     );
   }
 
@@ -89,16 +86,9 @@ class _NoteMetadataDialogState extends State<_NoteMetadataDialog> {
     final XFile? picked;
     try {
       picked = await openFile(
-        acceptedTypeGroups: const [
-          XTypeGroup(
-            label: 'Cover image',
-            extensions: ['png', 'jpg', 'jpeg', 'webp'],
-            // Web browsers (Safari/Firefox) filter the picker by MIME type,
-            // not extension; without these the image picker shows no
-            // selectable files and the upload appears broken.
-            mimeTypes: ['image/png', 'image/jpeg', 'image/webp'],
-          ),
-        ],
+        acceptedTypeGroups: imageFileTypes(
+          label: AppLocalizations.of(context).noteMetaCoverImage,
+        ),
       );
     } catch (error) {
       setState(() {
@@ -106,7 +96,7 @@ class _NoteMetadataDialogState extends State<_NoteMetadataDialog> {
       });
       return;
     }
-    if (picked == null) return;
+    if (!mounted || picked == null) return;
     setState(() {
       _coverBusy = true;
       _coverError = null;
@@ -151,6 +141,7 @@ class _NoteMetadataDialogState extends State<_NoteMetadataDialog> {
   }
 
   Widget _buildCoverSection(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
     final scheme = Theme.of(context).colorScheme;
     final hasCover = _coverUrl != null && _coverUrl!.isNotEmpty;
     final canUpload = widget.onUploadCover != null;
@@ -159,19 +150,22 @@ class _NoteMetadataDialogState extends State<_NoteMetadataDialog> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
-          'Cover image',
+          l10n.noteMetaCoverImage,
           style: Theme.of(context).textTheme.titleSmall,
         ),
         const SizedBox(height: 6),
         Text(
           hasCover
-              ? 'Shown above the note in view mode.'
+              ? l10n.noteMetaCoverHasHelp
               : canUpload
-                  ? 'No cover yet — readers see a barcode generated from the note URL.'
-                  : 'Sync this note to the cloud before uploading a cover image.',
-          style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                color: scheme.onSurfaceVariant,
-              ),
+                  ? context.words(
+                      'A cover appears above the article.',
+                      '封面将显示在文章上方。',
+                    )
+                  : l10n.noteMetaCoverSyncFirst,
+          style: Theme.of(
+            context,
+          ).textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
         ),
         const SizedBox(height: 10),
         NoteCoverImage(
@@ -182,20 +176,23 @@ class _NoteMetadataDialogState extends State<_NoteMetadataDialog> {
           showCaption: !hasCover,
         ),
         const SizedBox(height: 10),
-        Row(
+        Wrap(
+          spacing: 8,
           children: [
             FilledButton.tonalIcon(
               onPressed:
                   (canUpload && !_coverBusy) ? _pickAndUploadCover : null,
               icon: const Icon(Icons.image_outlined, size: 18),
-              label: Text(hasCover ? 'Replace' : 'Upload'),
+              label: Text(
+                hasCover ? l10n.noteMetaReplace : l10n.noteMetaUpload,
+              ),
             ),
             const SizedBox(width: 8),
             if (hasCover)
               TextButton.icon(
                 onPressed: (canDelete && !_coverBusy) ? _clearCover : null,
                 icon: const Icon(Icons.delete_outline, size: 18),
-                label: const Text('Remove'),
+                label: Text(l10n.commonRemove),
               ),
             if (_coverBusy) ...[
               const SizedBox(width: 12),
@@ -211,9 +208,9 @@ class _NoteMetadataDialogState extends State<_NoteMetadataDialog> {
           const SizedBox(height: 6),
           Text(
             _coverError!,
-            style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                  color: scheme.error,
-                ),
+            style: Theme.of(
+              context,
+            ).textTheme.bodySmall?.copyWith(color: scheme.error),
           ),
         ],
       ],
@@ -222,8 +219,10 @@ class _NoteMetadataDialogState extends State<_NoteMetadataDialog> {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
     return AlertDialog(
-      title: const Text('Note details'),
+      insetPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 18),
+      title: Text(l10n.noteMetaDetails),
       content: SizedBox(
         width: 500,
         child: SingleChildScrollView(
@@ -232,56 +231,61 @@ class _NoteMetadataDialogState extends State<_NoteMetadataDialog> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               DropdownButtonFormField<int?>(
-                value: _courseId,
+                initialValue: _courseId,
+                isExpanded: true,
                 items: [
                   DropdownMenuItem<int?>(
                     value: null,
-                    child: Text(widget.uncategorizedLabel),
+                    child: Text(l10n.noteMetaNoCourse),
                   ),
+                  if (_courseId != null &&
+                      !widget.courses.any((c) => c['id'] == _courseId))
+                    DropdownMenuItem<int?>(
+                      value: _courseId,
+                      child: Text('${l10n.navCourse} #$_courseId'),
+                    ),
                   ...widget.courses.map(
                     (course) => DropdownMenuItem<int?>(
                       value: course['id'] as int,
-                      child: Text(course['title']?.toString() ?? 'Course'),
+                      child: Text(
+                        course['title']?.toString() ?? l10n.navCourse,
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ),
                   ),
                 ],
                 onChanged: (value) => setState(() => _courseId = value),
-                decoration: const InputDecoration(
-                  labelText: 'Assigned course / plan',
-                  border: OutlineInputBorder(),
+                decoration: InputDecoration(
+                  labelText: l10n.navCourse,
+                  border: const OutlineInputBorder(),
                 ),
               ),
               const SizedBox(height: 12),
               TextField(
                 controller: _sectionController,
-                decoration: const InputDecoration(
-                  labelText: 'Section',
-                  border: OutlineInputBorder(),
+                decoration: InputDecoration(
+                  labelText: l10n.noteMetaSection,
+                  border: const OutlineInputBorder(),
                 ),
               ),
               const SizedBox(height: 12),
               TextField(
                 controller: _descriptionController,
                 maxLines: 3,
-                decoration: const InputDecoration(
-                  labelText: 'Short description / comments',
-                  border: OutlineInputBorder(),
+                decoration: InputDecoration(
+                  labelText: l10n.noteMetaDescription,
+                  border: const OutlineInputBorder(),
                 ),
               ),
               const SizedBox(height: 12),
-              SwitchListTile(
-                value: _isPublic,
-                onChanged: widget.allowPublicToggle
-                    ? (value) => setState(() => _isPublic = value)
-                    : null,
-                contentPadding: EdgeInsets.zero,
-                title: const Text('Public note'),
-                subtitle: Text(
-                  widget.allowPublicToggle
-                      ? 'Public notes appear in the recommendation feed.'
-                      : 'Sync this note to the cloud before making it public.',
+              if (widget.allowPublicToggle)
+                SwitchListTile(
+                  value: _isPublic,
+                  onChanged: (value) => setState(() => _isPublic = value),
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(l10n.noteMetaPublicNote),
+                  subtitle: Text(l10n.noteMetaPublicHelp),
                 ),
-              ),
               if (widget.onUploadCover != null ||
                   widget.onDeleteCover != null ||
                   (_coverUrl != null && _coverUrl!.isNotEmpty)) ...[
@@ -291,58 +295,86 @@ class _NoteMetadataDialogState extends State<_NoteMetadataDialog> {
               const SizedBox(height: 16),
               CustomMetaListEditor(controller: _customMetaController),
               const SizedBox(height: 16),
-              Text(
-                'Version history',
-                style: Theme.of(context).textTheme.titleMedium,
-              ),
-              const SizedBox(height: 8),
-              SizedBox(
-                height: 220,
-                child: FutureBuilder<List<Map<String, dynamic>>>(
+              if ((widget.note['id'] as int) > 0)
+                FutureBuilder<List<Map<String, dynamic>>>(
                   future: _historyFuture,
-                  builder: (context, snapshot) {
-                    final rows = snapshot.data ?? const [];
-                    if (rows.isEmpty) {
-                      return const Text('No saved versions yet.');
-                    }
-                    return ListView(
+                  builder: (ctx, snapshot) {
+                    if (snapshot.hasError)
+                      return FeedbackText(
+                        feedback: ActionFeedback(
+                          message: describeRequestFailure(snapshot.error!),
+                          isError: true,
+                        ),
+                      );
+                    if (!snapshot.hasData)
+                      return const LinearProgressIndicator();
+                    final rows = snapshot.data!;
+                    if (rows.isEmpty) return Text(l10n.noteMetaNoVersions);
+                    return ExpansionTile(
+                      tilePadding: EdgeInsets.zero,
+                      title: Text(l10n.noteMetaVersionHistory),
                       children: [
                         for (final version in rows)
                           ListTile(
-                            dense: true,
-                            title:
-                                Text(version['label']?.toString() ?? 'Version'),
-                            subtitle:
-                                Text(version['date_created']?.toString() ?? ''),
-                            trailing: TextButton(
+                            contentPadding: EdgeInsets.zero,
+                            title: Text(
+                              version['label']?.toString() ??
+                                  '#${version['id']}',
+                            ),
+                            subtitle: Text(
+                              formatCompactTimestamp(
+                                version['date_created']?.toString() ?? '',
+                              ),
+                            ),
+                            trailing: IconButton(
+                              icon: const Icon(Icons.restore_outlined),
+                              tooltip: l10n.commonRestore,
                               onPressed: () async {
-                                final restored = await widget.onRestoreVersion(
-                                  widget.note['id'] as int,
-                                  version['id'] as int,
+                                final accept = await showDialog<bool>(
+                                  context: ctx,
+                                  builder: (dialog) => AlertDialog(
+                                    title: Text(
+                                      dialog.words(
+                                        'Restore this version?',
+                                        '恢复该版本？',
+                                      ),
+                                    ),
+                                    actions: [
+                                      TextButton(
+                                        onPressed: () => Navigator.pop(dialog),
+                                        child: Text(l10n.commonCancel),
+                                      ),
+                                      FilledButton(
+                                        onPressed: () =>
+                                            Navigator.pop(dialog, true),
+                                        child: Text(l10n.commonRestore),
+                                      ),
+                                    ],
+                                  ),
                                 );
-                                if (mounted) {
-                                  Navigator.of(context).pop({
-                                    'metadata': {
-                                      'description':
-                                          _descriptionController.text,
-                                      'section': _sectionController.text,
-                                      'course_id': _courseId,
-                                      'is_public': _isPublic,
-                                      'custom_meta':
-                                          _customMetaController.serialize(),
-                                    },
-                                    'restored_note': restored,
-                                  });
+                                if (accept != true || !ctx.mounted) return;
+                                try {
+                                  final note = await widget.onRestoreVersion(
+                                    widget.note['id'] as int,
+                                    version['id'] as int,
+                                  );
+                                  if (ctx.mounted)
+                                    Navigator.pop(ctx, {'restored_note': note});
+                                } catch (error) {
+                                  if (ctx.mounted)
+                                    showCopyableSnackBar(
+                                      ctx,
+                                      describeRequestFailure(error),
+                                      isError: true,
+                                    );
                                 }
                               },
-                              child: const Text('Restore'),
                             ),
                           ),
                       ],
                     );
                   },
                 ),
-              ),
             ],
           ),
         ),
@@ -350,7 +382,7 @@ class _NoteMetadataDialogState extends State<_NoteMetadataDialog> {
       actions: [
         TextButton(
           onPressed: () => Navigator.of(context).pop(),
-          child: const Text('Cancel'),
+          child: Text(l10n.commonCancel),
         ),
         FilledButton(
           onPressed: () => Navigator.of(context).pop({
@@ -360,7 +392,7 @@ class _NoteMetadataDialogState extends State<_NoteMetadataDialog> {
             'is_public': _isPublic,
             'custom_meta': _customMetaController.serialize(),
           }),
-          child: const Text('Save'),
+          child: Text(l10n.commonSave),
         ),
       ],
     );

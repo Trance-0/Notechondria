@@ -1,200 +1,95 @@
 part of notechondria_frontend;
 
-/// Full-screen markdown note viewer with Apple Journal-style navigation:
-/// back button (top-left) and options menu (top-right).
-class _NoteViewerDialog extends StatefulWidget {
+Future<void> _copyNoteLink(BuildContext context, String uuid) async {
+  final link = _editorLink('/notes/$uuid');
+  final failure = await writeMessageToClipboard(link);
+  if (!context.mounted) return;
+  final l10n = AppLocalizations.of(context);
+  showCopyableSnackBar(
+    context,
+    failure == null ? l10n.noteLinkCopied : l10n.feedbackCopyFailed(failure),
+    isError: failure != null,
+  );
+}
+
+class _NoteViewerDialog extends StatelessWidget {
   const _NoteViewerDialog({
     required this.note,
-    this.onEdit,
-    this.onExport,
-    this.onDelete,
+    required this.library,
+    required this.canEdit,
+    required this.onExport,
   });
 
   final Map<String, dynamic> note;
-  final VoidCallback? onEdit;
-  final Future<void> Function()? onExport;
-  final Future<void> Function()? onDelete;
-
-  @override
-  State<_NoteViewerDialog> createState() => _NoteViewerDialogState();
-}
-
-class _NoteViewerDialogState extends State<_NoteViewerDialog> {
-  final ScrollController _scrollController = ScrollController();
-
-  @override
-  void dispose() {
-    _scrollController.dispose();
-    super.dispose();
-  }
+  final KnowledgeLibrary library;
+  final bool canEdit;
+  final Future<void> Function() onExport;
 
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
-    final note = widget.note;
-    final content = note['content']?.toString() ?? _noteToMarkdown(note);
-    final author =
-        Map<String, dynamic>.from(note['author'] as Map? ?? const {});
-    final course =
-        Map<String, dynamic>.from(note['course'] as Map? ?? const {});
-    final subtitleParts = <String>[
-      if ((author['username']?.toString() ?? '').isNotEmpty)
-        author['username'].toString(),
-      if ((course['title']?.toString() ?? '').isNotEmpty)
-        course['title'].toString(),
-      if ((note['last_edit']?.toString() ?? '').isNotEmpty)
-        formatCompactTimestamp(note['last_edit'].toString()),
-    ];
-    return Dialog.fullscreen(
-      child: SafeArea(
-        child: SelectionArea(
-          child: Column(
-            children: [
-              // Top bar: back button (left), title, options menu (right)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(8, 8, 8, 0),
-                child: Row(
-                  children: [
-                    IconButton(
-                      onPressed: () => Navigator.of(context).pop(),
-                      icon: const Icon(Icons.arrow_back),
-                      tooltip: l10n.commonBack,
-                    ),
-                    const SizedBox(width: 4),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            note['title']?.toString() ?? l10n.noteUntitled,
-                            style: Theme.of(context)
-                                .textTheme
-                                .titleLarge
-                                ?.copyWith(fontWeight: FontWeight.w700),
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                          if (subtitleParts.isNotEmpty)
-                            Text(
-                              subtitleParts.join(' \u2022 '),
-                              style: Theme.of(context)
-                                  .textTheme
-                                  .bodySmall
-                                  ?.copyWith(
-                                    color: Theme.of(context)
-                                        .colorScheme
-                                        .onSurfaceVariant,
-                                  ),
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                        ],
-                      ),
-                    ),
-                    if (widget.onEdit != null ||
-                        widget.onExport != null ||
-                        widget.onDelete != null)
-                      PopupMenuButton<String>(
-                        icon: const Icon(Icons.more_vert),
-                        tooltip: l10n.noteOptions,
-                        onSelected: (value) async {
-                          if (value == 'edit' && widget.onEdit != null) {
-                            Navigator.of(context).pop();
-                            widget.onEdit!();
-                          } else if (value == 'export' &&
-                              widget.onExport != null) {
-                            await widget.onExport!();
-                          } else if (value == 'copy_link') {
-                            final uuid = note['uuid']?.toString();
-                            if (uuid != null) {
-                              final base = Uri.base.removeFragment();
-                              final link = '$base#/notes/$uuid';
-                              await Clipboard.setData(
-                                  ClipboardData(text: link));
-                              if (context.mounted) {
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  SnackBar(
-                                      content: Text(l10n.noteLinkCopied)),
-                                );
-                              }
-                            }
-                          } else if (value == 'delete' &&
-                              widget.onDelete != null) {
-                            Navigator.of(context).pop();
-                            await widget.onDelete!();
-                          }
-                        },
-                        itemBuilder: (context) => [
-                          if (widget.onEdit != null)
-                            PopupMenuItem(
-                                value: 'edit', child: Text(l10n.commonEdit)),
-                          if (note['uuid'] != null)
-                            PopupMenuItem(
-                                value: 'copy_link',
-                                child: Text(l10n.noteCopyLink)),
-                          if (widget.onExport != null)
-                            PopupMenuItem(
-                                value: 'export',
-                                child: Text(l10n.noteExportMarkdown)),
-                          if (widget.onDelete != null)
-                            PopupMenuItem(
-                                value: 'delete', child: Text(l10n.commonDelete)),
-                        ],
-                      ),
-                  ],
-                ),
-              ),
-              const Divider(height: 1),
-              // Markdown body — live rendered
-              Expanded(
-                child: Scrollbar(
-                  controller: _scrollController,
-                  thumbVisibility: true,
-                  child: SingleChildScrollView(
-                    controller: _scrollController,
-                    padding: const EdgeInsets.all(20),
-                    child: LayoutBuilder(
-                      builder: (context, constraints) {
-                        final uuid = note['uuid']?.toString() ?? '';
-                        final title = note['title']?.toString() ?? '';
-                        final coverUrl =
-                            note['cover_image_url']?.toString() ?? '';
-                        return ConstrainedBox(
-                          constraints: BoxConstraints(
-                            minWidth: constraints.maxWidth > 40
-                                ? constraints.maxWidth - 40
-                                : constraints.maxWidth,
-                          ),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              NoteCoverImage(
-                                folder: _EditorFolder.current,
-                                seed: uuid.isNotEmpty ? uuid : 'note-$title',
-                                imageUrl: coverUrl.isNotEmpty ? coverUrl : null,
-                                caption: title,
-                                showCaption: coverUrl.isEmpty,
-                              ),
-                              const SizedBox(height: 20),
-                              MarkdownBody(
-                                data: content,
-                                selectable: true,
-                                builders: _markdownBuilders(),
-                                sizedImageBuilder: _localAttachmentImageBuilder,
-                                inlineSyntaxes: _markdownInlineSyntaxes(),
-                                blockSyntaxes: _markdownBlockSyntaxes(),
-                                styleSheet: _markdownStyleSheet(context),
-                              ),
-                            ],
-                          ),
-                        );
-                      },
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
+    final uuid = note['uuid']?.toString() ?? '';
+    return KnowledgeReader(
+      library: library,
+      note: note,
+      folder: _EditorFolder.current,
+      markdown: note['content']?.toString() ?? _noteToMarkdown(note),
+      bodyBuilder: (context, content) => MarkdownBody(
+        data: content,
+        selectable: false,
+        builders: _markdownBuilders(),
+        sizedImageBuilder: _localAttachmentImageBuilder,
+        inlineSyntaxes: _markdownInlineSyntaxes(),
+        blockSyntaxes: _markdownBlockSyntaxes(),
+        styleSheet: _markdownStyleSheet(context),
       ),
+      actions: [
+        if (canEdit)
+          IconButton(
+            tooltip: l10n.commonEdit,
+            icon: const Icon(Icons.edit_outlined),
+            onPressed: () => Navigator.of(context).pop('edit'),
+          ),
+        PopupMenuButton<String>(
+          tooltip: l10n.noteOptions,
+          onSelected: (value) async {
+            if (value == 'export') return onExport();
+            if (value == 'link') return _copyNoteLink(context, uuid);
+            if (value != 'delete' || !canEdit) return;
+            final confirmed = await showDialog<bool>(
+              context: context,
+              builder: (ctx) => AlertDialog(
+                scrollable: true,
+                title: Text(l10n.commonDelete),
+                content: Text(note['title']?.toString() ?? l10n.noteUntitled),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.of(ctx).pop(),
+                    child: Text(l10n.commonCancel),
+                  ),
+                  FilledButton(
+                    onPressed: () => Navigator.of(ctx).pop(true),
+                    child: Text(l10n.commonDelete),
+                  ),
+                ],
+              ),
+            );
+            if (confirmed == true && context.mounted) {
+              Navigator.of(context).pop('delete');
+            }
+          },
+          itemBuilder: (_) => [
+            if (uuid.isNotEmpty)
+              PopupMenuItem(value: 'link', child: Text(l10n.noteCopyLink)),
+            PopupMenuItem(
+              value: 'export',
+              child: Text(l10n.noteExportMarkdown),
+            ),
+            if (canEdit)
+              PopupMenuItem(value: 'delete', child: Text(l10n.commonDelete)),
+          ],
+        ),
+      ],
     );
   }
 }
@@ -242,7 +137,8 @@ class _ExportOptionsDialogState extends State<_ExportOptionsDialog> {
     final canRecurse = widget.siblingCount > 1;
     // Recursive + md combines into one file; zip stores notes as separate files.
     return AlertDialog(
-      title: const Text('Export markdown'),
+      scrollable: true,
+      title: Text(AppLocalizations.of(context).noteExportMarkdown),
       content: SizedBox(
         width: 420,
         child: Column(
@@ -304,7 +200,7 @@ class _ExportOptionsDialogState extends State<_ExportOptionsDialog> {
       actions: [
         TextButton(
           onPressed: () => Navigator.of(context).pop(),
-          child: const Text('Cancel'),
+          child: Text(AppLocalizations.of(context).commonCancel),
         ),
         FilledButton(
           onPressed: () => Navigator.of(context).pop(
@@ -314,7 +210,7 @@ class _ExportOptionsDialogState extends State<_ExportOptionsDialog> {
               format: _format,
             ),
           ),
-          child: const Text('Export'),
+          child: Text(AppLocalizations.of(context).commonExport),
         ),
       ],
     );

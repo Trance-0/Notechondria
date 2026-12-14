@@ -23,13 +23,15 @@ extension _AppShellBootstrapX on _AppShellState {
   /// re-arms it on every progress report (local folder 2.9 "Splash").
   void _armSplashTimer() {
     _splashTimer?.cancel();
-    _splashTimer =
-        Timer(kBackendStartupTimeout + const Duration(seconds: 2), () {
-      if (!mounted) return;
-      _isLoading = false;
-      _showSplash = false;
-      refreshState();
-    });
+    _splashTimer = Timer(
+      kBackendStartupTimeout + const Duration(seconds: 2),
+      () {
+        if (!mounted) return;
+        _isLoading = false;
+        _showSplash = false;
+        refreshState();
+      },
+    );
   }
 
   Future<void> _bootstrapApp() async {
@@ -50,9 +52,7 @@ extension _AppShellBootstrapX on _AppShellState {
               message: 'Local planner data loaded: '
                   'Planner.Startup/local_state \u2014 '
                   '${_localCourses.length} local course(s), '
-                  '${_localDrafts.length} draft(s), '
-                  '${_plannerEvents.length} planner event(s), '
-                  '${_localCalendarFeeds.length} imported calendar(s).',
+                  '${_localDrafts.length} draft(s).',
             ),
           );
           // Folder mode (local folder 2.9): opens the folder and starts
@@ -72,11 +72,12 @@ extension _AppShellBootstrapX on _AppShellState {
           } else {
             await startupStep<void>(
               'Planner.Startup/initial_data',
-              _loadInitialData,
+              // The auth callback already loaded the authenticated library.
+              _signedIn && !_isLoading ? () async {} : _loadInitialData,
               status: _splashStatus,
               label: inFolderMode
                   ? "Reading folder '${_folder?.folderName ?? ''}'"
-                  : 'Loading categories',
+                  : 'Loading courses and notes',
               failureConsequence: inFolderMode
                   ? 'Folder data not loaded'
                   : 'Cloud data not loaded',
@@ -203,8 +204,9 @@ extension _AppShellBootstrapX on _AppShellState {
     if (_startupHandshake.isCompleted) return;
     _startupHandshake.complete(result);
     if (result != null) {
-      _startupHandshakeReuseUntil =
-          DateTime.now().add(const Duration(minutes: 1));
+      _startupHandshakeReuseUntil = DateTime.now().add(
+        const Duration(minutes: 1),
+      );
     }
   }
 
@@ -238,9 +240,11 @@ extension _AppShellBootstrapX on _AppShellState {
   /// [StartupFailureView] instead of a half-initialized shell.
   void _handleBootstrapFailure(Object error, StackTrace stack) {
     _completeStartupHandshake(null);
-    final cause = error.toString().replaceFirst('Exception: ', '');
-    debugPrint('Notechondria Planner cannot finish starting: '
-        'Planner.Startup/bootstrap \u2014 $cause\n$stack');
+    final cause = describeRequestFailure(error);
+    debugPrint(
+      'Notechondria Planner cannot finish starting: '
+      'Planner.Startup/bootstrap \u2014 $cause\n${redactLogText(stack.toString())}',
+    );
     _startupFailure = cause;
     _isLoading = false;
     _showSplash = false;

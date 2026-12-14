@@ -18,11 +18,18 @@ class _Backend {
   bool hang = true;
   int requests = 0;
   int handshakes = 0;
+  bool sessionUnavailable = false;
+  final paths = <String>[];
 
   Future<http.Response> handle(http.Request request) {
     requests++;
     if (hang) return Completer<http.Response>().future;
     final path = request.url.path;
+    paths.add(path);
+    if (sessionUnavailable && path.endsWith('/auth/session/')) {
+      return Future.value(http.Response('{"detail":"Retry later"}', 503,
+          headers: {'content-type': 'application/json'}));
+    }
     if (path.endsWith('/handshake/')) {
       handshakes++;
       // 0.1.21 = the test build's APP_VERSION, so no update banner.
@@ -36,7 +43,8 @@ class _Backend {
           200,
           headers: {'content-type': 'application/json'}));
     }
-    final isList = path.endsWith('/courses/') || path.endsWith('/activity/');
+    final isList =
+        path.endsWith('/courses/') || path.endsWith('/notes/deleted/');
     return Future.value(http.Response(isList ? '[]' : '{}', 200,
         headers: {'content-type': 'application/json'}));
   }
@@ -54,7 +62,7 @@ Future<void> _pumpPortal(WidgetTester tester, _Backend backend) {
     client: app.HttpNotechondriaClient(httpClient: MockClient(backend.handle)),
     initialIndex: 0,
     title: 'Notechondria Portal',
-    visibleIndices: const <int>[0, 1, 2, 3, 4],
+    visibleIndices: const <int>[0, 1, 2, 4],
   ));
 }
 
@@ -83,14 +91,14 @@ List<String> _mockClipboard(WidgetTester tester) {
 const String _secretToken = 'phase1-secret-token';
 
 void main() {
-  testWidgets('portal app boots with front page', (tester) async {
+  testWidgets('portal app boots with Discover', (tester) async {
     SharedPreferences.setMockInitialValues({});
     // main() installs the startup ErrorWidget.builder; flutter_test
     // requires it restored before the test body ends.
     final errorWidgetBuilder = ErrorWidget.builder;
     app.main();
     await tester.pumpAndSettle(const Duration(seconds: 3));
-    expect(find.text('Front page'), findsWidgets);
+    expect(find.text('Discover'), findsWidgets);
     ErrorWidget.builder = errorWidgetBuilder;
   });
 
@@ -103,7 +111,7 @@ void main() {
       await _pumpPortal(tester, backend);
       await _pumpSeconds(tester, 12);
       // Not blank: the shell renders local data plus the banner.
-      expect(find.text('Front page'), findsWidgets);
+      expect(find.text('Discover'), findsWidgets);
       final banner = find.byType(LoadErrorBanner);
       expect(banner, findsOneWidget);
       expect(
@@ -116,14 +124,44 @@ void main() {
 
       final before = backend.requests;
       backend.hang = false;
-      await tester.tap(
-          find.descendant(of: banner, matching: find.text('Retry')));
+      await tester
+          .tap(find.descendant(of: banner, matching: find.text('Retry')));
       await _pumpSeconds(tester, 2);
       expect(backend.requests, greaterThan(before));
       expect(find.byType(LoadErrorBanner), findsNothing);
       // Let the version-banner handshake probe that started while the
       // backend hung reach its own 8s timeout (no pending timers).
       await _pumpSeconds(tester, 8);
+    });
+
+    testWidgets(
+        'a temporary session failure retains the token without tracking calls',
+        (tester) async {
+      SharedPreferences.setMockInitialValues(_seenFirstRun({
+        'notechondria.portal.session': jsonEncode({'token': _secretToken}),
+      }));
+      final backend = _Backend()
+        ..hang = false
+        ..sessionUnavailable = true;
+      await _pumpPortal(tester, backend);
+      await _pumpSeconds(tester, 3);
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString('notechondria.portal.session'),
+          contains(_secretToken));
+      expect(find.byType(LoadErrorBanner), findsOneWidget);
+      expect(find.text('Activity'), findsNothing);
+      expect(
+          backend.paths.any((p) => RegExp(
+                  r'activity|heatmap|planner-events|calendar-feeds|note-sessions')
+              .hasMatch(p)),
+          isFalse);
+      backend.sessionUnavailable = false;
+      await tester.tap(find.descendant(
+          of: find.byType(LoadErrorBanner), matching: find.text('Retry')));
+      await _pumpSeconds(tester, 3);
+      expect(find.byType(LoadErrorBanner), findsNothing);
+      expect(backend.paths.where((p) => p.endsWith('/auth/session/')).length,
+          greaterThan(1));
     });
 
     testWidgets('a bootstrap exception renders the startup failure screen',
@@ -143,7 +181,7 @@ void main() {
       await tester.tap(find.text('Continue anyway'));
       await _pumpSeconds(tester, 1);
       expect(find.text('The app could not finish starting'), findsNothing);
-      expect(find.text('Front page'), findsWidgets);
+      expect(find.text('Discover'), findsWidgets);
     });
   });
 
@@ -155,7 +193,8 @@ void main() {
     });
     test('a replaced line is a changed row (old left, new right)', () {
       final rows = diffLines('a\nB\nc', 'a\nX\nc');
-      final changed = rows.where((r) => r.kind == DiffLineKind.changed).toList();
+      final changed =
+          rows.where((r) => r.kind == DiffLineKind.changed).toList();
       expect(changed.length, 1);
       expect(changed.single.left, 'B');
       expect(changed.single.right, 'X');
@@ -164,10 +203,11 @@ void main() {
     });
     test('remote-only lines are added; local-only lines are removed', () {
       final added = diffLines('a\nc', 'a\nb\nc');
-      expect(added.where((r) => r.kind == DiffLineKind.added).single.right, 'b');
-      final removed = diffLines('a\nb\nc', 'a\nc');
       expect(
-          removed.where((r) => r.kind == DiffLineKind.removed).single.left, 'b');
+          added.where((r) => r.kind == DiffLineKind.added).single.right, 'b');
+      final removed = diffLines('a\nb\nc', 'a\nc');
+      expect(removed.where((r) => r.kind == DiffLineKind.removed).single.left,
+          'b');
     });
     test('CRLF vs LF alone is not a difference', () {
       final rows = diffLines('a\r\nb', 'a\nb');
@@ -182,7 +222,8 @@ void main() {
 
   group('cross-user offline-cache ownership (#13)', () {
     test('unrecorded owner is claimed by the current user', () {
-      final d = resolveLocalDataOwner(recordedOwner: null, currentUser: 'alice');
+      final d =
+          resolveLocalDataOwner(recordedOwner: null, currentUser: 'alice');
       expect(d.status, LocalDataOwnership.claimed);
       expect(d.owner, 'alice');
       expect(d.isForeign, isFalse);
@@ -258,8 +299,7 @@ void main() {
               l.contains('timeout after 10s')),
           isTrue,
           reason: logs.join('\n'));
-      expect(
-          has('Session not restored yet: Portal.Startup/session_restore'),
+      expect(has('Session not restored yet: Portal.Startup/session_restore'),
           isTrue);
       expect(has('Portal.Startup/initial_data'), isTrue);
       expect(

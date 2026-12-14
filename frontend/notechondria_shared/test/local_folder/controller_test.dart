@@ -423,6 +423,8 @@ void main() {
       expect(await _sharedKey(), isNull);
       expect(p.handleStore.records, isEmpty);
       expect(p.hub.posted.single['op'], 'disconnect');
+      expect(c.record, isNull);
+      expect(c.folderName, 'Notes');
       expect(c.unavailableDetail(isRead: false),
           LocalFolderMessages.disconnectedHereWrite('Notes'));
       expect(c.unavailableDetail(isRead: true),

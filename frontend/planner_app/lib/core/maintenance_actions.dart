@@ -8,38 +8,31 @@ extension _AppShellMaintenanceX on _AppShellState {
       return;
     }
     if (noteId < 0) {
-      _localDrafts = _localDrafts
-          .where((item) => item['id'] != noteId)
-          .toList(growable: false);
+      final draft = _visibleDrafts.firstWhere((item) => item['id'] == noteId);
+      await _moveDraftToLocalTrash(draft);
+      _localDrafts =
+          _localDrafts.where((item) => item['id'] != noteId).toList();
       await persistLocalDrafts();
-      refreshState();
-      log(
-        level: DebugLogLevel.info,
-        source: 'Planner.Sync.Notes/delete_local',
-        message: "Local draft deleted: "
-            "Planner.Sync.Notes/delete_local \u2014 "
-            "'${note['title']}' removed from offline store.",
-      );
-      return;
+    } else {
+      final token = _token;
+      if (token == null) return;
+      await widget.client.deleteNote(token, noteId);
+      if (!mounted || _token != token) return;
+      _learnerNotes =
+          _learnerNotes.where((item) => item['id'] != noteId).toList();
+      _courseNotes =
+          _courseNotes.where((item) => item['id'] != noteId).toList();
+      if (_learnerNotesOffset > 0) _learnerNotesOffset--;
+      _deletedNotes = [note, ..._deletedNotes];
     }
-    final token = _token;
-    if (token == null || token.isEmpty) {
-      throw Exception(
-        'Note not deleted: '
-        'Planner.Sync.Notes/delete \u2014 '
-        'no cloud session; sign in first.',
-      );
-    }
-    await widget.client.deleteNote(token, noteId);
-    _deletedNotes = await widget.client.getDeletedNotes(token);
-    await _loadLearnerNotes(reset: true, query: _learnerSearchQuery);
+    if (_selectedNote?['id'] == noteId) _selectedNote = null;
+    await knowledgeLibrary.forget(note);
     refreshState();
     log(
       level: DebugLogLevel.info,
       source: 'Planner.Sync.Notes/delete',
-      message: "Note moved to recycle bin: "
-          "Planner.Sync.Notes/delete \u2014 "
-          "'${note['title']}' soft-deleted on server.",
+      message:
+          "Note moved to recycle bin: Planner.Sync.Notes/delete — '${note['title']}'.",
     );
   }
 
@@ -56,9 +49,10 @@ extension _AppShellMaintenanceX on _AppShellState {
     if (noteId == null) {
       return;
     }
-    await widget.client.restoreDeletedNote(token, noteId);
-    _deletedNotes = await widget.client.getDeletedNotes(token);
-    await _loadLearnerNotes(reset: true, query: _learnerSearchQuery);
+    final restored = await widget.client.restoreDeletedNote(token, noteId);
+    _deletedNotes =
+        _deletedNotes.where((item) => item['id'] != noteId).toList();
+    _noteSaved({...note, ...restored});
     refreshState();
     log(
       level: DebugLogLevel.info,
@@ -84,7 +78,7 @@ extension _AppShellMaintenanceX on _AppShellState {
       level: DebugLogLevel.info,
       source: 'Planner.Sync.Notes/empty_trash',
       message: 'Recycle bin emptied: Planner.Sync.Notes/empty_trash \u2014 '
-          'all soft-deleted notes purged on the server.',
+          'all soft-deleted notes permanently removed.',
     );
   }
 
@@ -133,14 +127,16 @@ extension _AppShellMaintenanceX on _AppShellState {
               'Kept locally; will retry on next sync.',
         );
         _localDrafts = _localDrafts
-            .map((item) => item['id'] == draft['id']
-                ? {
-                    ...item,
-                    'last_sync_error': cause,
-                    'last_sync_attempt_at':
-                        DateTime.now().toUtc().toIso8601String(),
-                  }
-                : item)
+            .map(
+              (item) => item['id'] == draft['id']
+                  ? {
+                      ...item,
+                      'last_sync_error': cause,
+                      'last_sync_attempt_at':
+                          DateTime.now().toUtc().toIso8601String(),
+                    }
+                  : item,
+            )
             .toList(growable: false);
       }
     }
@@ -185,9 +181,10 @@ extension _AppShellMaintenanceX on _AppShellState {
       await _syncAllLocalDrafts();
       await _loadInitialData();
       const feedback = ActionFeedback(
-          message: 'Local data synced: '
-              'Planner.Sync.Notes/push_all \u2014 '
-              'all local courses and drafts pushed to cloud.');
+        message: 'Local data synced: '
+            'Planner.Sync.Notes/push_all \u2014 '
+            'all local courses and drafts pushed to cloud.',
+      );
       if (announce) {
         showMessage(feedback.message);
       }
@@ -213,25 +210,19 @@ extension _AppShellMaintenanceX on _AppShellState {
         );
       }
       return ActionFeedback(
-          message: 'Local data not synced: '
-              'Planner.Sync.Notes/push_all \u2014 $cause.',
-          isError: true);
+        message: 'Local data not synced: '
+            'Planner.Sync.Notes/push_all \u2014 $cause.',
+        isError: true,
+      );
     }
   }
 
   Future<ActionFeedback> _clearLocalCache() async {
-    _localCache = _LocalAppStore.defaultCache();
-    _courses = const [];
-    _activity = const [];
-    _courseNotes = isLocalCourse(_selectedCourse)
-        ? _localNotesForCourse(_selectedCourse!)
-        : const [];
-    _selectedCourse = isLocalCourse(_selectedCourse)
-        ? _selectedCourse
-        : _chooseDefaultCourse(
-            remoteCourses: const [],
-            localCourses: _localCourses,
-          );
+    _localCache = {..._localCache, 'courses': const [], 'updated_at': null};
+    if (!inFolderMode && !_signedIn) {
+      _courses = const [];
+      if (!isLocalCourse(_selectedCourse)) _closeCourse();
+    }
     _localStats = {
       ..._localStats,
       'cache_clears': ((_localStats['cache_clears'] as num?)?.toInt() ?? 0) + 1,
@@ -246,33 +237,25 @@ extension _AppShellMaintenanceX on _AppShellState {
       source: 'Planner.LocalStore/clear_cache',
       message: 'Cached remote data cleared: '
           'Planner.LocalStore/clear_cache \u2014 '
-          'courses/activity wiped; local drafts untouched.',
+          'cached courses removed; local drafts untouched.',
     );
     return const ActionFeedback(
-        message: 'Cached remote data cleared: '
-            'Planner.LocalStore/clear_cache \u2014 '
-            'cloud rows wiped; local drafts kept.');
+      message: 'Cached remote data cleared: '
+          'Planner.LocalStore/clear_cache \u2014 '
+          'cloud rows wiped; local drafts kept.',
+    );
   }
 
   Future<ActionFeedback> _clearLocalData() async {
+    for (final draft in _localDrafts) {
+      await knowledgeLibrary.forget(draft);
+    }
     _localDrafts = const [];
     _localCourses = const [];
     _localTrashedDrafts = const [];
     _localTrashedCourses = const [];
-    _localCalendarFeeds = const [];
-    _activityWeek = (_token == null || _token!.isEmpty)
-        ? _buildOfflineActivityWeek()
-        : _withLocalCalendarEvents(_activityWeek);
     _selectedNote = null;
-    if (_selectedCourse != null && isLocalCourse(_selectedCourse)) {
-      _selectedCourse = _chooseDefaultCourse(
-        remoteCourses: _courses,
-        localCourses: const [],
-      );
-      _courseNotes = _selectedCourse == null || isLocalCourse(_selectedCourse)
-          ? const []
-          : _courseNotes;
-    }
+    if (isLocalCourse(_selectedCourse)) _closeCourse();
     _localStats = {
       ..._localStats,
       'local_data_clears':
@@ -282,7 +265,6 @@ extension _AppShellMaintenanceX on _AppShellState {
     await persistLocalCourses();
     await _persistLocalTrashedDrafts();
     await _persistLocalTrashedCourses();
-    await _LocalAppStore.saveCalendarFeeds(const []);
     await persistLocalStats();
     if (mounted) {
       refreshState();
@@ -291,83 +273,43 @@ extension _AppShellMaintenanceX on _AppShellState {
       level: DebugLogLevel.info,
       source: 'Planner.LocalStore/clear',
       message: 'Local data cleared: Planner.LocalStore/clear \u2014 '
-          'local drafts, local courses, and imported calendars wiped.',
+          'local drafts and courses wiped.',
     );
     return const ActionFeedback(
-        message: 'Local data cleared: '
-            'Planner.LocalStore/clear \u2014 '
-            'local drafts, local courses, and imported calendars removed.');
-  }
-
-  Future<void> _togglePlannerEventCompletion(
-      Map<String, dynamic> event, bool completed) async {
-    final token = _token;
-    if (token == null || token.isEmpty) {
-      _plannerEvents = _plannerEvents
-          .map((item) => item['id'] == event['id']
-              ? {
-                  ...item,
-                  'is_completed': completed,
-                  'completed_at': completed
-                      ? DateTime.now().toUtc().toIso8601String()
-                      : null,
-                }
-              : item)
-          .toList(growable: false);
-      _activityWeek = _buildOfflineActivityWeek();
-      refreshState();
-      await _persistLocalCache();
-      log(
-        level: DebugLogLevel.info,
-        source: 'Planner.Sync.Events/toggle_local',
-        message: 'Local planner event ${completed ? "completed" : "reopened"}: '
-            'Planner.Sync.Events/toggle_local \u2014 '
-            '"${event['title']}" state persisted to local cache.',
-      );
-      return;
-    }
-    await widget.client.updatePlannerEvent(token, event['id'] as int, {
-      'is_completed': completed,
-      'completed_at':
-          completed ? DateTime.now().toUtc().toIso8601String() : null,
-    });
-    await _loadActivityWeek(startDate: _activityWeekStart);
-    final refreshedEvents = await widget.client.getPlannerEvents(token);
-    _plannerEvents = refreshedEvents;
-    refreshState();
-    log(
-      level: DebugLogLevel.info,
-      source: 'Planner.Sync.Events/toggle',
-      message: 'Planner event ${completed ? "completed" : "reopened"}: '
-          'Planner.Sync.Events/toggle \u2014 '
-          '"${event['title']}" state updated on server.',
+      message: 'Local data cleared: '
+          'Planner.LocalStore/clear \u2014 '
+          'local drafts and courses removed.',
     );
   }
 
-  Future<void> _subscribeToCourse(Map<String, dynamic> course) async {
+  Future<void> _setSubscribed(Map<String, dynamic> course) async {
     final token = _token;
-    if (token == null || token.isEmpty) {
-      throw Exception(
-        'Course not subscribed: '
-        'Planner.Sync.Courses/subscribe \u2014 '
-        'no cloud session; sign in first.',
-      );
+    if (token == null || inFolderMode) return;
+    final subscribed = course['is_subscribed'] == true;
+    try {
+      final update = subscribed
+          ? widget.client.unsubscribeCourse
+          : widget.client.subscribeCourse;
+      final result = await update(token, course['id'] as int);
+      if (!mounted || _token != token) return;
+      _courseChanged({...course, ...result, 'is_subscribed': !subscribed});
+    } catch (error) {
+      if (mounted) showMessage(describeRequestFailure(error));
     }
-    await widget.client.subscribeCourse(token, course['id'] as int);
-    await _loadInitialData();
   }
 
-  Future<void> _unsubscribeFromCourse(Map<String, dynamic> course) async {
-    final token = _token;
-    if (token == null || token.isEmpty) {
-      throw Exception(
-        'Course not unsubscribed: '
-        'Planner.Sync.Courses/unsubscribe \u2014 '
-        'no cloud session; sign in first.',
-      );
+  void _courseChanged(Map<String, dynamic> updated) {
+    final id = updated['id'];
+    List<Map<String, dynamic>> replace(List<Map<String, dynamic>> rows) => [
+          for (final row in rows) row['id'] == id ? updated : row,
+        ];
+    if (isLocalCourse(updated)) {
+      _localCourses = replace(_localCourses);
+    } else {
+      _courses = replace(_courses);
     }
-    await widget.client.unsubscribeCourse(token, course['id'] as int);
-    await _loadInitialData();
+    if (_selectedCourse?['id'] == id) _selectedCourse = updated;
+    refreshState();
   }
 
   Future<void> _copyFrontendLogs() async {
@@ -410,7 +352,6 @@ extension _AppShellMaintenanceX on _AppShellState {
         source: 'Planner.LocalStore/restore_templates',
         message: message,
       );
-      showMessage(message);
       return ActionFeedback(message: message);
     } catch (error) {
       final cause = error.toString().replaceFirst('Exception: ', '');
@@ -421,82 +362,93 @@ extension _AppShellMaintenanceX on _AppShellState {
             'Planner.LocalStore/restore_templates \u2014 $cause.',
       );
       return ActionFeedback(
-          message: 'Template courses not restored: '
-              'Planner.LocalStore/restore_templates \u2014 $cause.',
-          isError: true);
+        message: 'Template courses not restored: '
+            'Planner.LocalStore/restore_templates \u2014 $cause.',
+        isError: true,
+      );
     }
   }
 
-  /// Owner-only course metadata update (title / description / colour hue)
-  /// used by the course-edit dialog. Refreshes the course list so the new
-  /// hue paints immediately on the calendar.
   Future<ActionFeedback> _updateCourseMeta(
-      Map<String, dynamic> course, Map<String, dynamic> payload) async {
-    final token = _token;
-    if (token == null || token.isEmpty) {
-      return const ActionFeedback(
-          message: 'Sign in to edit a course.', isError: true);
-    }
-    final courseId = (course['id'] as num?)?.toInt();
-    if (courseId == null || courseId < 0) {
-      return const ActionFeedback(
-          message: 'Local courses have no cloud metadata to edit.',
-          isError: true);
-    }
+    Map<String, dynamic> course,
+    Map<String, dynamic> payload,
+  ) async {
     try {
-      await widget.client.updateCourse(token, courseId, payload);
-      final refreshed = (await widget.client.getCourses(token: _token))
-          .map(decorateRemoteCourse)
-          .toList();
-      _courses = refreshed;
-      refreshState();
+      if (isLocalCourse(course)) {
+        _courseChanged({
+          ...course,
+          ...payload,
+          'last_edit': DateTime.now().toUtc().toIso8601String(),
+        });
+        await persistLocalCourses();
+      } else {
+        final updated = await widget.client.updateCourse(
+          _token!,
+          course['id'] as int,
+          payload,
+        );
+        _courseChanged(
+          decorateRemoteCourse({...course, ...payload, ...updated}),
+        );
+      }
       return const ActionFeedback(message: 'Course updated.');
     } catch (error) {
-      final cause = error.toString().replaceFirst('Exception: ', '');
       return ActionFeedback(
-          message: 'Course not updated: Planner.Sync.Courses/update — $cause.',
-          isError: true);
+        message:
+            'Course not updated: Planner.Sync.Courses/update — ${describeRequestFailure(error)}.',
+        isError: true,
+      );
     }
   }
 
   /// Owner-only: hand a course to another creator (#11). On success the
   /// course leaves this account, so the owned list is refreshed.
   Future<ActionFeedback> _transferCourseOwnership(
-      Map<String, dynamic> course, String target) async {
+    Map<String, dynamic> course,
+    String target,
+  ) async {
     final token = _token;
     if (token == null || token.isEmpty) {
       return const ActionFeedback(
-          message: 'Sign in to transfer a course.', isError: true);
+        message: 'Sign in to transfer a course.',
+        isError: true,
+      );
     }
     final courseId = (course['id'] as num?)?.toInt();
     if (courseId == null || courseId < 0) {
       return const ActionFeedback(
-          message: 'Local courses have no cloud ownership to transfer.',
-          isError: true);
+        message: 'Local courses have no cloud ownership to transfer.',
+        isError: true,
+      );
     }
     final recipient = target.trim();
     if (recipient.isEmpty) {
       return const ActionFeedback(
-          message: "Enter the recipient's username or email.", isError: true);
+        message: "Enter the recipient's username or email.",
+        isError: true,
+      );
     }
     try {
-      final result =
-          await widget.client.transferCourse(token, courseId, recipient);
-      final refreshed = (await widget.client.getCourses(token: _token))
-          .map(decorateRemoteCourse)
-          .toList();
-      _courses = refreshed;
-      refreshState();
+      final result = await widget.client.transferCourse(
+        token,
+        courseId,
+        recipient,
+      );
+      _courses = _courses.where((c) => c['id'] != courseId).toList();
+      _closeCourse();
+      await _loadInitialData();
       final clearedGit = result['git_binding_cleared'] == true;
       return ActionFeedback(
-          message: 'Course transferred to "$recipient".'
-              '${clearedGit ? ' Its GitHub binding was cleared.' : ''}');
+        message: 'Course transferred to "$recipient".'
+            '${clearedGit ? ' Its GitHub binding was cleared.' : ''}',
+      );
     } catch (error) {
       final cause = error.toString().replaceFirst('Exception: ', '');
       return ActionFeedback(
-          message:
-              'Course not transferred: Planner.Sync.Courses/transfer — $cause.',
-          isError: true);
+        message:
+            'Course not transferred: Planner.Sync.Courses/transfer — $cause.',
+        isError: true,
+      );
     }
   }
 }

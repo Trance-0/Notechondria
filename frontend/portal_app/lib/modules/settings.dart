@@ -46,6 +46,7 @@ class _SettingsPage extends StatefulWidget {
     this.onRotateApiKey,
     this.onSaveMcpSkill,
     this.githubSyncCardBuilder,
+    this.courseSyncBuilder,
     this.onExportLocalData,
     this.onRestoreFromLocalImport,
     this.onReplayTour,
@@ -125,8 +126,7 @@ class _SettingsPage extends StatefulWidget {
 
   /// Persists a patch of local app settings (e.g. the startup-image
   /// preference) through the shell's normal settings pipeline.
-  final Future<void> Function(Map<String, dynamic> patch)?
-      onApplyLocalSettings;
+  final Future<void> Function(Map<String, dynamic> patch)? onApplyLocalSettings;
 
   /// Opens the local recycle-bin browser.
   final Future<void> Function()? onOpenLocalRecycleBin;
@@ -152,6 +152,7 @@ class _SettingsPage extends StatefulWidget {
   /// `app_shell` so the network callbacks bind to the authenticated
   /// client + token. Null when the user is signed out.
   final Widget Function()? githubSyncCardBuilder;
+  final Widget Function()? courseSyncBuilder;
   final Future<void> Function()? onExportLocalData;
   final Future<void> Function()? onRestoreFromLocalImport;
 
@@ -192,6 +193,8 @@ class _SettingsPageState extends State<_SettingsPage> {
 
   bool get _isAuthenticated =>
       widget.profile != null && widget.settings != null;
+
+  bool get _inFolderMode => widget.profile?['is_local_folder'] == true;
 
   bool get _isAdmin =>
       widget.profile?['is_superuser'] == true ||
@@ -428,7 +431,7 @@ class _SettingsPageState extends State<_SettingsPage> {
         ),
         const SizedBox(height: 8),
         Text(
-          _isAuthenticated
+          _isAuthenticated && !_inFolderMode
               ? AppLocalizations.of(context).settingsManageAccountPreferences
               : AppLocalizations.of(context).settingsLocalOnlyPreferences,
         ),
@@ -446,16 +449,9 @@ class _SettingsPageState extends State<_SettingsPage> {
         _buildOnlineAccountSection(context),
         const SizedBox(height: 16),
         _buildSettingsMenu(context),
-        // 0.1.101: render the Debug log inline on the main Settings
-        // scroll, matching the editor app's `_buildDebugSection`.
-        // The "Debug" ListTile in `_buildSettingsMenu` still pushes
-        // the focused subpage (`_DebugPage`); this card is the
-        // at-a-glance surface so common ops ("copy logs", "ping
-        // backend", scan recent UI events) don't require a nav
-        // hop. See docs/versions/0.1.101.md.
         const SizedBox(height: 16),
         _buildInlineDebugCard(context),
-        if (_isAuthenticated) ...[
+        if (_isAuthenticated && !_inFolderMode) ...[
           const SizedBox(height: 16),
           _buildLogoutCard(context),
         ],
@@ -576,59 +572,57 @@ class _SettingsPageState extends State<_SettingsPage> {
             ),
           ],
           const Divider(height: 0, indent: 16, endIndent: 16),
-          ListTile(
-            leading: const Icon(Icons.cloud_outlined),
-            title: Text(l10n.settingsBackendTitle),
-            subtitle: Text(
-              widget.localSettings['offline_mode'] == true
-                  ? l10n.settingsBackendOfflineSummary(
-                      widget.apiBaseUrl ?? '—',
-                    )
-                  : l10n.settingsBackendOnlineSummary(
-                      widget.apiBaseUrl ?? '—',
-                    ),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: () {
-              Navigator.of(context).push(
-                MaterialPageRoute(
-                  builder: (_) => _BackendSettingsPage(parent: this),
-                ),
-              );
-            },
-          ),
-          const Divider(height: 0, indent: 16, endIndent: 16),
-          ListTile(
-            leading: const Icon(Icons.folder_outlined),
-            title: Text(l10n.settingsLocalDataTitle),
-            subtitle: Text(
-              l10n.settingsLocalDataSummary(
-                widget.localDraftCount,
-                widget.localCourseCount,
+          if (!_inFolderMode) ...[
+            ListTile(
+              leading: const Icon(Icons.cloud_outlined),
+              title: Text(l10n.settingsBackendTitle),
+              subtitle: Text(
+                widget.localSettings['offline_mode'] == true
+                    ? l10n.settingsBackendOfflineSummary(
+                        widget.apiBaseUrl ?? '—',
+                      )
+                    : l10n.settingsBackendOnlineSummary(
+                        widget.apiBaseUrl ?? '—',
+                      ),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
               ),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () {
+                Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (_) => _BackendSettingsPage(parent: this),
+                  ),
+                );
+              },
             ),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: () {
-              Navigator.of(context).push(
-                MaterialPageRoute(
-                  builder: (_) => _LocalDataPage(parent: this),
-                ),
-              );
-            },
-          ),
-          const Divider(height: 0, indent: 16, endIndent: 16),
+            const Divider(height: 0, indent: 16, endIndent: 16),
+            ListTile(
+              leading: const Icon(Icons.folder_outlined),
+              title: Text(l10n.settingsLocalDataTitle),
+              subtitle: Text(l10n.settingsLocalDataSubtitle),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () {
+                Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (_) => _LocalDataPage(parent: this),
+                  ),
+                );
+              },
+            ),
+            const Divider(height: 0, indent: 16, endIndent: 16),
+          ],
           ListTile(
             leading: const Icon(Icons.delete_outline),
             title: Text(l10n.settingsRecycleBinTitle),
             subtitle: Text(
-              l10n.settingsRecycleBinSummary(
-                recoverableCount,
-                widget.deletedNotes.length,
-              ),
+              _inFolderMode
+                  ? l10n.settingsLocalRecycleCount(
+                      recoverableCount + widget.deletedNotes.length)
+                  : l10n.settingsRecycleBinSummary(
+                      recoverableCount,
+                      widget.deletedNotes.length,
+                    ),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
             ),
@@ -641,14 +635,16 @@ class _SettingsPageState extends State<_SettingsPage> {
               );
             },
           ),
-          // 0.1.116: removed the duplicate "Debug" ListTile + its
-          // _DebugPage push. The inline Debug log card on the main
-          // Settings scroll (added in 0.1.105 via
-          // `_buildInlineDebugCard`) now owns the only debug surface,
-          // matching the editor app's pattern. The focused
-          // `_DebugPage` and its subroute are still defined further
-          // down the file in case a future surface re-introduces a
-          // dedicated entry, but no settings menu row points at them.
+          if (!_inFolderMode &&
+              (_isAdmin || widget.courseSyncBuilder != null)) ...[
+            const Divider(height: 0, indent: 16, endIndent: 16),
+            DeveloperMenu(
+              courseSyncBuilder: widget.courseSyncBuilder,
+              githubSyncCardBuilder: widget.githubSyncCardBuilder,
+              onRestoreTemplateCourses:
+                  _isAdmin ? widget.onRestoreTemplateCourses : null,
+            ),
+          ],
         ],
       ),
     );

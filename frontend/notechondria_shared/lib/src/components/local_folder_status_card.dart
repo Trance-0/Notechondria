@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../l10n/app_localizations.dart';
+import '../local_folder/folder_archive_bridge.dart';
 import '../local_folder/folder_messages.dart';
 import '../local_folder/folder_pick_flow.dart';
 import '../local_folder/local_folder_boot.dart';
@@ -9,6 +10,7 @@ import '../local_folder/qualification.dart';
 import '../local_folder/storage_mode_client.dart';
 import '../models/action_feedback.dart';
 import '../utils/format_bytes.dart';
+import '../utils/folder_recovery.dart';
 import 'auth_dialogs.dart' show FeedbackText;
 
 // The settings card of folder mode (local folder design 2.7): folder name,
@@ -16,7 +18,7 @@ import 'auth_dialogs.dart' show FeedbackText;
 // Rescan, Reconnect or Choose again, Check for updates (the one passthrough,
 // Q9), Disconnect, the busy and precedence lines, the "Remember this
 // folder" choice (T3), and the collapsed list of cloud-only features.
-// Export arrives with the archive bridge (Phase 4). Labels come from the
+// Labels come from the
 // ARB files (Phase 2); the 1.8 messages stay English.
 
 /// The class (c) messages of 4.2, for the "Cloud-only features" list.
@@ -50,6 +52,7 @@ class LocalFolderStatusCard extends StatefulWidget {
     super.key,
     required this.controller,
     this.onDisconnect,
+    this.movedItemsMessage,
     this.cloudApiBaseUrl,
     this.cloudUser,
     this.qualification,
@@ -59,6 +62,9 @@ class LocalFolderStatusCard extends StatefulWidget {
 
   /// The app's `disconnectFolder()` (2.10 rule 4).
   final Future<void> Function()? onDisconnect;
+
+  /// Successful browser-to-folder moves remain recoverable for 30 days.
+  final String? movedItemsMessage;
 
   /// The saved cloud API URL; "Check for updates" is shown when set.
   final String? cloudApiBaseUrl;
@@ -81,19 +87,57 @@ class _LocalFolderStatusCardState extends State<LocalFolderStatusCard> {
 
   LocalFolderController get _c => widget.controller;
 
-  void _show(String message, {bool error = false}) => setState(() =>
-      _feedback = ActionFeedback(
-          message: scrubSessionSentinels(message), isError: error));
+  void _show(String message, {bool error = false}) => setState(() => _feedback =
+      ActionFeedback(message: scrubSessionSentinels(message), isError: error));
 
   Future<void> _run(Future<void> Function() body) async {
     setState(() => _busy = true);
     try {
       await body();
     } catch (error) {
-      _show(LocalFolderMessages.unavailable('connect', '$error'), error: true);
+      if (mounted) {
+        _show(LocalFolderMessages.unavailable('connect', '$error'),
+            error: true);
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
+  }
+
+  Future<void> _disconnect() async {
+    final id = _c.record?.folderId;
+    if (id != null && (_c.app == 'portal' || _c.app == 'planner')) {
+      final recovery = await recoverFolderPlannerData(_c.app, id);
+      if (!mounted || _c.record?.folderId != id) return;
+      if (recovery.count > 0) {
+        final l10n = AppLocalizations.of(context);
+        final restore = await showDialog<bool>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: Text(l10n.localFolderDisconnect),
+            content:
+                Text('${l10n.localFolderRestoreMoved} (${recovery.count})'),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: Text(l10n.commonCancel),
+              ),
+              TextButton(
+                onPressed: () => Navigator.pop(context, false),
+                child: Text(l10n.localFolderDisconnect),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(context, true),
+                child: Text(l10n.commonRestore),
+              ),
+            ],
+          ),
+        );
+        if (!mounted || restore == null || _c.record?.folderId != id) return;
+        if (restore) await recovery.restore();
+      }
+    }
+    if (mounted && _c.record?.folderId == id) await widget.onDisconnect?.call();
   }
 
   void _reconnect() {
@@ -141,6 +185,19 @@ class _LocalFolderStatusCardState extends State<LocalFolderStatusCard> {
         final state = _c.state;
         final base = widget.cloudApiBaseUrl;
         final user = widget.cloudUser;
+        if (user != null &&
+            (_c.cloudSessionWins || _c.connectedElsewhere != null)) {
+          return Card(
+              child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: FeedbackText(
+                feedback: ActionFeedback(
+              message: scrubSessionSentinels(
+                  LocalFolderMessages.cloudSessionWins(appModuleOf(_c.app),
+                      user, _c.connectedElsewhere ?? _c.folderName)),
+            )),
+          ));
+        }
         final detail = _c.storageMode == StorageMode.folder
             ? _c.unavailableDetail(isRead: true)
             : null;
@@ -159,7 +216,8 @@ class _LocalFolderStatusCardState extends State<LocalFolderStatusCard> {
                 _line(context, l10n.localFolderFieldState,
                     localFolderStateText(l10n, state)),
                 if (_q.browserLabel != null)
-                  _line(context, l10n.localFolderFieldBrowser, _q.browserLabel!),
+                  _line(
+                      context, l10n.localFolderFieldBrowser, _q.browserLabel!),
                 if (_c.index != null)
                   _line(context, l10n.localFolderFieldLastScan,
                       _c.index!.generatedAt),
@@ -173,15 +231,10 @@ class _LocalFolderStatusCardState extends State<LocalFolderStatusCard> {
                           counts.courses,
                           counts.files,
                           formatBytes(counts.bytes))),
-                if (_c.cloudSessionWins && user != null)
+                if (widget.movedItemsMessage != null)
                   FeedbackText(
-                    feedback: ActionFeedback(
-                      message: scrubSessionSentinels(
-                          LocalFolderMessages.cloudSessionWins(
-                              appModuleOf(_c.app), user, _c.folderName)),
-                      isError: true,
-                    ),
-                  ),
+                      feedback:
+                          ActionFeedback(message: widget.movedItemsMessage!)),
                 if (_c.busyLine != null)
                   FeedbackText(
                       feedback: ActionFeedback(
@@ -205,6 +258,16 @@ class _LocalFolderStatusCardState extends State<LocalFolderStatusCard> {
                       onPressed: _busy ? null : () => _run(() => _c.rescan()),
                       child: Text(l10n.localFolderRescan),
                     ),
+                  if (state == LocalFolderState.active &&
+                      _c.storageMode == StorageMode.folder)
+                    OutlinedButton.icon(
+                      onPressed: _busy
+                          ? null
+                          : () => _run(
+                              () => saveFolderArchive(_c, context: context)),
+                      icon: const Icon(Icons.file_download_outlined),
+                      label: Text(l10n.localFolderArchiveExport),
+                    ),
                   if (state == LocalFolderState.needsPermission)
                     FilledButton(
                       onPressed: _busy ? null : _reconnect,
@@ -223,8 +286,7 @@ class _LocalFolderStatusCardState extends State<LocalFolderStatusCard> {
                     ),
                   if (widget.onDisconnect != null)
                     TextButton(
-                      onPressed:
-                          _busy ? null : () => _run(widget.onDisconnect!),
+                      onPressed: _busy ? null : () => _run(_disconnect),
                       child: Text(l10n.localFolderDisconnect),
                     ),
                 ]),
@@ -239,8 +301,8 @@ class _LocalFolderStatusCardState extends State<LocalFolderStatusCard> {
                     for (final m in kCloudOnlyFeatureMessages)
                       Padding(
                         padding: const EdgeInsets.only(bottom: 6),
-                        child: SelectableText(m,
-                            style: theme.textTheme.bodySmall),
+                        child:
+                            SelectableText(m, style: theme.textTheme.bodySmall),
                       ),
                   ],
                 ),

@@ -4,9 +4,8 @@ part of '../main.dart';
 /// 2.7; `local_folder_mode/modes_and_migration.md` 2.9, 2.10, 7.1).
 /// `_NotechondriaAppState` owns the controller; this file holds the
 /// `Planner.Startup/local_folder` step, the folder session, the settings
-/// widgets, and the reconnect view that replaces the shell while the folder
-/// is pending. The connect-time push of browser data (7.1) is in
-/// `core/local_folder_push.dart`.
+/// widgets and the startup reconnect view. Browser drafts and courses
+/// go through the standard sync path. Historical events stay in backups.
 ///
 /// The planner keeps its cloud session in memory only, so no saved session
 /// can win over a connected folder at startup (2.10 rule 2): a cold start
@@ -34,8 +33,7 @@ class _FolderSessionState {
 /// 2.10 rule 3: the folder this app already pushed its browser data into.
 const String _kFolderPushedKey = 'notechondria.planner.folder_pushed';
 
-final RegExp _folderLogSource =
-    RegExp(r'Shared\.LocalFolder(?:\.\w+)?/[\w.]+');
+final RegExp _folderLogSource = RegExp(r'Shared\.LocalFolder(?:\.\w+)?/[\w.]+');
 
 extension _AppShellLocalFolderX on _AppShellState {
   LocalFolderController? get _folder => widget.localFolder;
@@ -71,10 +69,23 @@ extension _AppShellLocalFolderX on _AppShellState {
         message: message,
       );
     };
+    folder.onExternalChange = () async {
+      if (!mounted || !inFolderMode || _token != kLocalFolderToken) return;
+      await _loadInitialData();
+      if (!mounted || _selectedCourse == null) return;
+      final id = _selectedCourse!['id'];
+      final current = _availableCourses.where((c) => c['id'] == id).firstOrNull;
+      if (current == null) {
+        _closeCourse();
+      } else if (_selectedIndex == 1) {
+        await _selectCourse(current);
+      }
+    };
     folder.addListener(_onLocalFolderChanged);
   }
 
   void _detachLocalFolder() {
+    _folder?.onExternalChange = null;
     _folder?.removeListener(_onLocalFolderChanged);
     if (identical(_PlannerFolder.current, _folder)) {
       _PlannerFolder.current = null;
@@ -130,8 +141,11 @@ extension _AppShellLocalFolderX on _AppShellState {
     void progress() {
       final p = folder.progress;
       if (folder.state != LocalFolderState.scanning || p == null) return;
-      _splashStatus.value =
-          LocalFolderMessages.scanProgress(folder.folderName, p.done, p.total);
+      _splashStatus.value = LocalFolderMessages.scanProgress(
+        folder.folderName,
+        p.done,
+        p.total,
+      );
       _armSplashTimer();
     }
 
@@ -200,15 +214,11 @@ extension _AppShellLocalFolderX on _AppShellState {
 
   // --- the folder session (2.9 step 3, 7.1) ---
 
-  /// `applyAuthPayload` with the folder payload, and on this app's first
-  /// start in a folder the 7.1 push: the in-memory token is set before the
-  /// course push (`_syncLocalCourse` throws without one), then events and
-  /// imported calendars follow with the course-id map; the drafts follow
-  /// inside `applyAuthPayload`.
   Future<void> _startFolderSession({required bool restore}) async {
     final folder = _folder;
     final record = folder?.record;
-    if (folder == null ||
+    if (!mounted ||
+        folder == null ||
         record == null ||
         folder.state != LocalFolderState.active ||
         _folderSession.starting) {
@@ -220,21 +230,17 @@ extension _AppShellLocalFolderX on _AppShellState {
       final firstStart = prefs.getString(_kFolderPushedKey) != record.folderId;
       final drafts = _localDrafts.length;
       final courses = _localCourses.length;
-      var items = 0;
-      if (firstStart) {
-        _token = kLocalFolderToken;
-        items = await _pushBrowserPlannerData(record);
-      }
+      final moveData = firstStart && canMoveBrowserDataToFolder;
+      clearAppSpecificSessionFields();
       final session = await widget.client.checkSession(kLocalFolderToken);
       await applyAuthPayload({
         ...session,
         'token': kLocalFolderToken,
         'folder_session': restore && !firstStart ? 'restore' : 'pick',
       });
-      if (firstStart) {
+      if (moveData && _localDrafts.isEmpty && _localCourses.isEmpty) {
         await prefs.setString(_kFolderPushedKey, record.folderId);
-        _logBrowserDataMoved(record.folderName, drafts - _localDrafts.length,
-            courses - _localCourses.length, items);
+        _logBrowserDataMoved(record.folderName, drafts, courses);
       }
     } catch (error) {
       if (_profile == null) _token = null;
@@ -251,18 +257,17 @@ extension _AppShellLocalFolderX on _AppShellState {
     }
   }
 
-  void _logBrowserDataMoved(String name, int drafts, int courses, int items) {
-    final message = 'Browser data moved: Shared.LocalFolder/connect \u2014 '
-        '$drafts drafts, $courses courses, and $items planner items from '
-        "this browser are now in '$name'; this browser keeps recoverable "
-        'copies for 30 days (local recycle bin, and the planner items in '
-        '$_kPushedToFolderKey).';
+  void _logBrowserDataMoved(String name, int drafts, int courses) {
+    if (drafts + courses == 0) return;
+    final message = 'Browser data moved: Shared.LocalFolder/connect — '
+        "$drafts drafts and $courses courses are now in '$name'. "
+        'Copies stay in the local recycle bin for 30 days.';
     log(
       level: DebugLogLevel.info,
       source: 'Shared.LocalFolder/connect',
       message: message,
     );
-    if (drafts + courses + items > 0) showMessage(message);
+    showMessage(message);
   }
 
   // --- widgets ---
@@ -270,7 +275,8 @@ extension _AppShellLocalFolderX on _AppShellState {
   /// The reconnect view in place of the shell while the folder is pending.
   Widget? _folderGateView() {
     final folder = _folder;
-    if (folder == null || !_folderPending) return null;
+    if (folder == null || !_folderPending || _token == kLocalFolderToken)
+      return null;
     return Scaffold(
       body: SafeArea(
         child: SingleChildScrollView(
@@ -287,9 +293,17 @@ extension _AppShellLocalFolderX on _AppShellState {
   /// The 2.10 rule 5 banners (other tabs) above the shell, web builds only.
   Widget _withFolderBanner(Widget child) {
     final folder = _folder;
-    if (folder == null || !folder.platform.isWeb) return child;
+    if (folder == null ||
+        !folder.platform.isWeb ||
+        (_signedIn && !inFolderMode)) return child;
     return Column(
       children: [
+        if (inFolderMode && _token == kLocalFolderToken)
+          LocalFolderSessionBanner(
+            controller: folder,
+            onUseBrowserLocal: disconnectFolder,
+            onOpened: () => _startFolderSession(restore: true),
+          ),
         Material(child: LocalFolderChangeBanner(controller: folder)),
         Expanded(child: child),
       ],
@@ -310,12 +324,23 @@ extension _AppShellLocalFolderX on _AppShellState {
   /// The status card; in folder mode it replaces the account rows.
   Widget? _folderStatusCard() {
     final folder = _folder;
-    if (folder == null || !inFolderMode) return null;
+    if (folder == null ||
+        !(inFolderMode ||
+            folder.cloudSessionWins ||
+            (folder.connectedElsewhere != null && _signedIn))) return null;
     return LocalFolderStatusCard(
+      cloudUser: _signedIn && !inFolderMode ? currentUsername ?? 'user' : null,
       controller: folder,
-      onDisconnect: disconnectFolder,
-      cloudApiBaseUrl: _localSettings['api_base_url']?.toString() ??
-          _defaultApiBaseUrl(),
+      onDisconnect: () async {
+        // A restore chosen in the disconnect dialog may just have
+        // recovered legacy records. Keep those when refreshing courses.
+        final snapshot = await _LocalAppStore.load();
+        _localCache = snapshot.cache;
+        _localCalendarFeeds = snapshot.calendarFeeds;
+        await disconnectFolder();
+      },
+      cloudApiBaseUrl:
+          _localSettings['api_base_url']?.toString() ?? _defaultApiBaseUrl(),
     );
   }
 

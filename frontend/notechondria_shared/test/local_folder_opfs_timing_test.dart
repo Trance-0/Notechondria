@@ -5,8 +5,8 @@
 // compares every stored entry with the disk), the `index.json` flush, and
 // a course delete (which stats every note body) must hold the folder lock
 // for less than R4's 2 s target (6.2 R4, `kFolderLockHoldTarget`); a
-// single-note GET or PATCH must also answer within it. The seed, scan, and
-// open times and the scan's longest hold are only printed. Runs with the
+// single-note GET or PATCH must also answer within it. Scan and startup
+// verification holds are asserted separately. Runs with the
 // OPFS test:
 //
 //   flutter test --platform chrome \
@@ -119,8 +119,8 @@ void main() {
         {kSharedStorageModeKey: record.encode()});
     await LocalFolderBoot.preload();
     final holds = <Duration>[];
-    final platform = _OpfsPlatform(
-        WebFolderLocks(onHold: (_, __, held) => holds.add(held)));
+    final platform =
+        _OpfsPlatform(WebFolderLocks(onHold: (_, __, held) => holds.add(held)));
     platform.handleStore.records[folderId] = fs;
     Future<(LocalFolderController, Duration)> open() async {
       // The flush is timed on its own below, so no timer flush lands inside
@@ -140,6 +140,8 @@ void main() {
     expect(scanned.state, LocalFolderState.active);
     scanned.dispose();
     final scanHold = longest();
+    expect(scanHold, lessThan(kFolderLockHoldTarget),
+        reason: 'initial scan pages');
     final (c, indexTime) = await open();
     expect(c.state, LocalFolderState.active);
     addTearDown(c.dispose);
@@ -175,6 +177,10 @@ void main() {
     // note entry (L2A-1).
     await timed('GET notes page, first list after open', 'GET',
         '/notes/?limit=20&offset=0');
+    holds.clear();
+    expect(await c.rescan(), isNotNull);
+    expect(longest(), lessThan(kFolderLockHoldTarget),
+        reason: 'startup verification pages');
     await timed('GET notes page', 'GET', '/notes/?limit=20&offset=0');
     await timed('GET all notes', 'GET', '/notes/');
     await timed('GET notes search', 'GET', '/notes/?q=renamed');
@@ -190,10 +196,12 @@ void main() {
         (status: 200, total: flushWatch.elapsed, hold: longest());
     print('[P1B-1 timing] index.json flush: ${flushWatch.elapsedMilliseconds} '
         'ms, longest hold ${longest().inMilliseconds} ms (${holds.length} holds)');
-    final course = await callApi(c, 'POST', '/courses/', json: {'title': 'Timing'});
+    final course =
+        await callApi(c, 'POST', '/courses/', json: {'title': 'Timing'});
     expect(course.statusCode, 201, reason: course.body);
     final courseId = (jsonDecode(course.body) as Map)['id'];
-    await timed('DELETE course, stats every note', 'DELETE', '/courses/$courseId/');
+    await timed(
+        'DELETE course, stats every note', 'DELETE', '/courses/$courseId/');
     // Notes the index lacks (another tab's, or written since the last
     // scan): the list's listing reads only those.
     for (var start = 0; start < 300; start += 50) {
@@ -202,14 +210,18 @@ void main() {
           () async {
             final uuid = newUuidV4();
             final path = noteBodyPath(uuidHex(uuid));
-            await fs.writeText(path,
-                encodeNoteFile(NoteFrontmatter(title: 'Added $i', uuid: uuid), 'x', path: path));
+            await fs.writeText(
+                path,
+                encodeNoteFile(
+                    NoteFrontmatter(title: 'Added $i', uuid: uuid), 'x',
+                    path: path));
             await fs.writeText(sidecarPathForBody(path),
                 NoteSidecar(id: 5000 + i, uuid: uuid).encode());
           }(),
       ]);
     }
-    await timed('GET notes page, 300 new on disk', 'GET', '/notes/?limit=20&offset=0');
+    await timed(
+        'GET notes page, 300 new on disk', 'GET', '/notes/?limit=20&offset=0');
 
     for (final label in const [
       'GET note by id',

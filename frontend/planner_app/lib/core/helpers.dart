@@ -1,5 +1,11 @@
 part of notechondria_frontend;
 
+/// Local copy not already present in the shared catalog.
+extension _LibraryCopy on BuildContext {
+  String words(String en, String zh) =>
+      Localizations.localeOf(this).languageCode == 'zh' ? zh : en;
+}
+
 /// Converts a note payload into markdown when only block data is available.
 String _noteToMarkdown(Map<String, dynamic> note) {
   final blocks = (note['blocks'] as List<dynamic>? ?? const [])
@@ -32,14 +38,10 @@ String _noteToMarkdown(Map<String, dynamic> note) {
   return buffer.toString();
 }
 
-/// Normalizes a [DateTime] to its date-only local representation.
-DateTime _dateOnly(DateTime value) =>
-    DateTime(value.year, value.month, value.day);
-
 /// Builds markdown with the note title stored as the first H1 heading.
 String _composeMarkdown(String title, String body) {
   final normalizedTitle = title.trim().isEmpty ? 'Untitled note' : title.trim();
-  final normalizedBody = _bodyWithoutTitle(body);
+  final normalizedBody = body;
   return '# $normalizedTitle\n\n$normalizedBody'.trim();
 }
 
@@ -101,40 +103,13 @@ Map<String, dynamic> _decodeNoteMetadata(String raw) {
   }
 }
 
-/// Formats a local time for save status and activity surfaces.
-String _formatTime(DateTime value) {
-  final hour = value.hour % 12 == 0 ? 12 : value.hour % 12;
-  final suffix = value.hour >= 12 ? 'PM' : 'AM';
-  return '$hour:${value.minute.toString().padLeft(2, '0')} $suffix';
-}
+/// Release builds supply APP_VERSION from the repository VERSION file.
+const _kAppVersion = String.fromEnvironment(
+  'APP_VERSION',
+  defaultValue: '0.1.204',
+);
 
-/// Build-time configurable backend URL: pass --dart-define=DEFAULT_API_URL=https://your-backend.com/api/v1
-const _kDefaultApiUrl = String.fromEnvironment('DEFAULT_API_URL',
-    defaultValue: 'https://notechondria.trance-0.com/api/v1');
-
-/// Build-time app version. The release pipeline should pass
-/// `--dart-define=APP_VERSION=$(cat VERSION)` so the splash screen and any
-/// debug surface report the same version as the Docker image tag. The
-/// default tracks the value committed to the repo's ./VERSION file at the
-/// time of writing — bump both together.
-const _kAppVersion =
-    String.fromEnvironment('APP_VERSION', defaultValue: '0.1.21');
-
-String _defaultApiBaseUrl() {
-  if (kIsWeb) {
-    final base = Uri.base;
-    final origin =
-        '${base.scheme}://${base.host}${base.hasPort ? ':${base.port}' : ''}';
-    if (base.host == 'localhost' || base.host == '127.0.0.1') {
-      return '$origin/api/v1';
-    }
-    // Static hosting (e.g. GitHub Pages) - API is cross-origin
-    if (base.host.endsWith('.github.io')) {
-      return _kDefaultApiUrl;
-    }
-  }
-  return _kDefaultApiUrl;
-}
+const _defaultApiBaseUrl = HttpClientInternalsMixin.defaultApiBaseUrl;
 
 String _slugifyLocalText(String value, {String fallback = 'item'}) {
   final normalized = value
@@ -209,22 +184,6 @@ String _resolveRemoteUrl(String raw, {String? apiBaseUrl}) {
   return '$origin/$normalized';
 }
 
-/// Theme preset labels exposed in settings.
-const Map<String, String> _themePresetEntries = {
-  'teal': 'Teal',
-  'amber': 'Amber',
-  'blue': 'Blue',
-  'rose': 'Rose',
-  'mint': 'Mint',
-  'slate': 'Slate',
-  'emerald': 'Emerald',
-  'orange': 'Orange',
-  'indigo': 'Indigo',
-  'red': 'Red',
-  'cyan': 'Cyan',
-  'lime': 'Lime',
-};
-
 /// Resolves the Material seed color for a saved theme preset.
 Color _themeSeed(String preset) {
   switch (preset) {
@@ -288,8 +247,10 @@ Widget _localAttachmentImageBuilder(MarkdownImageConfig config) {
   final uri = config.uri;
   if (uri.scheme != 'local') {
     return Image(
-      image: folderAwareImageProvider(uri.toString(),
-          folder: _PlannerFolder.current),
+      image: folderAwareImageProvider(
+        uri.toString(),
+        folder: _PlannerFolder.current,
+      ),
       width: config.width,
       height: config.height,
       errorBuilder: (context, error, stack) {
@@ -367,73 +328,6 @@ Widget _localAttachmentImageBuilder(MarkdownImageConfig config) {
       );
     },
   );
-}
-
-/// Animates a child with a staggered fade + optional slide entrance.
-///
-/// Use [index] to stagger items in a list: each successive item starts its
-/// animation [staggerDelay] later (default 50ms per index). The slide comes
-/// from the direction specified by [slideOffset] (default: 4% from the bottom).
-class _StaggeredFadeIn extends StatefulWidget {
-  const _StaggeredFadeIn({
-    required this.index,
-    required this.child,
-    this.duration = const Duration(milliseconds: 350),
-    this.staggerDelay = const Duration(milliseconds: 50),
-    this.slideOffset = const Offset(0, 0.04),
-  });
-
-  final int index;
-  final Widget child;
-  final Duration duration;
-  final Duration staggerDelay;
-  final Offset slideOffset;
-
-  @override
-  State<_StaggeredFadeIn> createState() => _StaggeredFadeInState();
-}
-
-class _StaggeredFadeInState extends State<_StaggeredFadeIn>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _controller;
-  late final Animation<double> _opacity;
-  late final Animation<Offset> _slide;
-  Timer? _delayTimer;
-
-  @override
-  void initState() {
-    super.initState();
-    _controller = AnimationController(vsync: this, duration: widget.duration);
-    _opacity = CurvedAnimation(parent: _controller, curve: Curves.easeOut);
-    _slide = Tween<Offset>(begin: widget.slideOffset, end: Offset.zero)
-        .animate(CurvedAnimation(parent: _controller, curve: Curves.easeOut));
-    final delay = widget.staggerDelay * widget.index;
-    if (delay > Duration.zero) {
-      _delayTimer = Timer(delay, () {
-        if (mounted) _controller.forward();
-      });
-    } else {
-      _controller.forward();
-    }
-  }
-
-  @override
-  void dispose() {
-    _delayTimer?.cancel();
-    _controller.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return FadeTransition(
-      opacity: _opacity,
-      child: SlideTransition(
-        position: _slide,
-        child: widget.child,
-      ),
-    );
-  }
 }
 
 /// Parses `$...$` and `$$...$$` LaTeX spans into markdown elements.

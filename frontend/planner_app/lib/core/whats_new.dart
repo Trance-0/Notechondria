@@ -49,20 +49,11 @@ const _kFeatureUpdates = <FeatureUpdate>[
     icon: Icons.language_outlined,
   ),
   FeatureUpdate(
-    version: '0.1.158',
-    title: 'Completed events stay put',
-    description: 'Checking a deadline in the list now marks it complete in '
-        'place (struck-through) instead of making it disappear, and event '
-        'tiles are readable in dark mode and tappable for details.',
-    icon: Icons.task_alt_outlined,
-  ),
-  FeatureUpdate(
-    version: '0.1.199',
-    title: 'Import calendars offline',
-    description: 'Import iCal now works without signing in or a reachable '
-        'server: the file is read on this device and its events stay '
-        'after a reload. Messages and warnings have a Copy button.',
-    icon: Icons.event_available_outlined,
+    version: '0.1.204',
+    title: 'Your knowledge library',
+    description:
+        'Explore notes by topic, bookmark articles and return to recent reads in History. Courses collect related notes and discussions.',
+    icon: Icons.auto_stories_outlined,
   ),
 ];
 

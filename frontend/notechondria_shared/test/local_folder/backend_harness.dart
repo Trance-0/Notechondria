@@ -6,6 +6,7 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:notechondria_shared/local_folder_testing.dart';
+import 'package:notechondria_shared/src/local_folder/folder_fs.dart';
 import 'package:notechondria_shared/src/local_folder/local_folder_boot.dart';
 import 'package:notechondria_shared/src/local_folder/local_folder_controller.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -35,6 +36,26 @@ Future<(LocalFolderController, MemoryFolderFs)> folderApp({
   List<String>? logs,
 }) async {
   final folder = fs ?? await newNotechondriaFolder(name: name);
+  final c = await folderController(folder,
+      platform: platform,
+      app: app,
+      name: name,
+      open: open,
+      now: now,
+      logs: logs);
+  return (c, folder);
+}
+
+/// The same transport over an initialized memory folder or Chromium OPFS.
+Future<LocalFolderController> folderController(
+  FolderFs folder, {
+  MemoryFolderPlatform? platform,
+  String app = 'editor',
+  String name = 'Notes',
+  bool open = true,
+  DateTime Function()? now,
+  List<String>? logs,
+}) async {
   SharedPreferences.setMockInitialValues(
       {kSharedStorageModeKey: folderRecord(name: name).encode()});
   await LocalFolderBoot.preload();
@@ -48,7 +69,7 @@ Future<(LocalFolderController, MemoryFolderFs)> folderApp({
       log: (_, message) => logs?.add(message));
   addTearDown(c.dispose);
   if (open) await c.open();
-  return (c, folder);
+  return c;
 }
 
 /// One request through [client] (the controller's transport by default).

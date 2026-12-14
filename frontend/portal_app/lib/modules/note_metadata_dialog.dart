@@ -11,7 +11,6 @@ class _NoteMetadataDialog extends StatefulWidget {
     required this.onRestoreVersion,
     this.onUploadCover,
     this.onDeleteCover,
-    this.uncategorizedLabel = 'Inbox',
   });
 
   final Map<String, dynamic> note;
@@ -19,12 +18,6 @@ class _NoteMetadataDialog extends StatefulWidget {
   final Map<String, dynamic> metadata;
   final bool allowPublicToggle;
 
-  /// 0.1.120: per-account display label for the synthetic
-  /// uncategorized bucket (notes with `course_id == null`). Replaces
-  /// the old "No assigned course" placeholder. Defaults to "Inbox" so
-  /// hosts that haven't wired the new field still render a sensible
-  /// label.
-  final String uncategorizedLabel;
   final Future<List<Map<String, dynamic>>> Function(int noteId) onGetHistory;
   final Future<Map<String, dynamic>> Function(int noteId, int versionId)
       onRestoreVersion;
@@ -91,16 +84,9 @@ class _NoteMetadataDialogState extends State<_NoteMetadataDialog> {
     final XFile? picked;
     try {
       picked = await openFile(
-        acceptedTypeGroups: const [
-          XTypeGroup(
-            label: 'Cover image',
-            extensions: ['png', 'jpg', 'jpeg', 'webp'],
-            // Web browsers (Safari/Firefox) filter the picker by MIME type,
-            // not extension; without these the image picker shows no
-            // selectable files and the upload appears broken.
-            mimeTypes: ['image/png', 'image/jpeg', 'image/webp'],
-          ),
-        ],
+        acceptedTypeGroups: imageFileTypes(
+          label: AppLocalizations.of(context).noteMetaCoverImage,
+        ),
       );
     } catch (error) {
       setState(() {
@@ -191,8 +177,8 @@ class _NoteMetadataDialogState extends State<_NoteMetadataDialog> {
               onPressed:
                   (canUpload && !_coverBusy) ? _pickAndUploadCover : null,
               icon: const Icon(Icons.image_outlined, size: 18),
-              label: Text(
-                  hasCover ? l10n.noteMetaReplace : l10n.noteMetaUpload),
+              label:
+                  Text(hasCover ? l10n.noteMetaReplace : l10n.noteMetaUpload),
             ),
             const SizedBox(width: 8),
             if (hasCover)
@@ -237,12 +223,20 @@ class _NoteMetadataDialogState extends State<_NoteMetadataDialog> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               DropdownButtonFormField<int?>(
+                isExpanded: true,
                 value: _courseId,
                 items: [
                   DropdownMenuItem<int?>(
                     value: null,
-                    child: Text(widget.uncategorizedLabel),
+                    child: Text(l10n.noteMetaNoCourse),
                   ),
+                  if (_courseId != null &&
+                      !widget.courses.any((c) => c['id'] == _courseId))
+                    DropdownMenuItem<int?>(
+                      value: _courseId,
+                      child: Text(widget.note['course']?['title']?.toString() ??
+                          l10n.courseTitleLabel),
+                    ),
                   ...widget.courses.map(
                     (course) => DropdownMenuItem<int?>(
                       value: course['id'] as int,
@@ -274,19 +268,14 @@ class _NoteMetadataDialogState extends State<_NoteMetadataDialog> {
                 ),
               ),
               const SizedBox(height: 12),
-              SwitchListTile(
-                value: _isPublic,
-                onChanged: widget.allowPublicToggle
-                    ? (value) => setState(() => _isPublic = value)
-                    : null,
-                contentPadding: EdgeInsets.zero,
-                title: Text(l10n.noteMetaPublicNote),
-                subtitle: Text(
-                  widget.allowPublicToggle
-                      ? l10n.noteMetaPublicHelp
-                      : l10n.noteMetaPublicSyncFirst,
+              if (widget.allowPublicToggle)
+                SwitchListTile(
+                  value: _isPublic,
+                  onChanged: (value) => setState(() => _isPublic = value),
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(l10n.noteMetaPublicNote),
+                  subtitle: Text(l10n.noteMetaPublicHelp),
                 ),
-              ),
               if (widget.onUploadCover != null ||
                   widget.onDeleteCover != null ||
                   (_coverUrl != null && _coverUrl!.isNotEmpty)) ...[
@@ -325,7 +314,7 @@ class _NoteMetadataDialogState extends State<_NoteMetadataDialog> {
                                   widget.note['id'] as int,
                                   version['id'] as int,
                                 );
-                                if (mounted) {
+                                if (context.mounted) {
                                   Navigator.of(context).pop({
                                     'metadata': {
                                       'description':

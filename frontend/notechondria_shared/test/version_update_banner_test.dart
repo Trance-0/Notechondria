@@ -22,7 +22,7 @@ void main() {
       ),
     ));
     await tester.pumpAndSettle();
-    expect(find.text('A new version is available. Refresh to update.'),
+    expect(find.text('A new version is available. Refresh to update. (v0.1.151 → v0.1.200)'),
         findsOneWidget);
     expect(find.text('Refresh'), findsOneWidget);
     // unmount to cancel the banner's periodic timer
@@ -40,7 +40,7 @@ void main() {
       ),
     ));
     await tester.pumpAndSettle();
-    expect(find.text('有新版本可用。刷新以更新。'), findsOneWidget);
+    expect(find.text('有新版本可用。刷新以更新。 (v0.1.151 → v0.1.200)'), findsOneWidget);
     expect(find.text('刷新'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
@@ -75,7 +75,7 @@ void main() {
     ));
     await tester.pumpAndSettle();
     expect(
-        find.text('This app version is no longer supported. Refresh to update.'),
+        find.text('This app version is no longer supported. Refresh to update. (v0.1.139 → v0.1.139)'),
         findsOneWidget);
     // hard banner is not dismissible
     expect(find.byIcon(Icons.close), findsNothing);

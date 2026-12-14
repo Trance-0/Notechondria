@@ -3,462 +3,188 @@ part of notechondria_frontend;
 /// Build-helpers for the main scaffold: compact (mobile/narrow drawer)
 /// + wide (side-navigation rail) layouts, category row rendering for
 /// the drawer and sidebar, the body switcher that picks between
-/// learner list / editor / settings pages, and the page-routed content
+/// library / editor / settings pages, and the page-routed content
 /// wrapper. Extracted from `app_shell.dart` so that file stays closer
 /// to the AGENTS.md §1.5 1000-line ceiling. The top-level `build()`
 /// stays on `_AppShellState` because Flutter requires it as an
 /// override; everything it delegates to lives here.
 extension _AppShellBuildHelpersX on _AppShellState {
-  /// Compact (mobile/narrow) layout with a hamburger drawer for navigation.
   Widget _buildCompactScaffold(BuildContext context) {
     final l10n = AppLocalizations.of(context);
-    // Show current folder/category name instead of app title.
-    String compactTitle;
-    if (_selectedIndex == 1) {
-      if (_selectedCategoryId != null) {
-        compactTitle = _selectedCourse?['title']?.toString() ?? 'Category';
-      } else {
-        compactTitle = l10n.navAllNotes;
-      }
-    } else {
-      compactTitle = l10n.appNameEditor;
-    }
+    final settings = _selectedIndex == 4;
+    final label = _uncategorizedSelected
+        ? buildUncategorizedFolder()['title'].toString()
+        : _selectedCourse?['title']?.toString() ?? l10n.navAllNotes;
     return Scaffold(
       appBar: AppBar(
-        elevation: 0,
-        title: Text(compactTitle),
-        backgroundColor: Colors.transparent,
-        leading: Builder(
-          builder: (ctx) => IconButton(
-            icon: const Icon(Icons.menu),
-            tooltip: l10n.navNavigation,
-            onPressed: () => Scaffold.of(ctx).openDrawer(),
-          ),
+        title: Text(
+          settings ? l10n.navSettings : label,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
         ),
-      ),
-      drawer: Drawer(
-        child: SafeArea(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              const SizedBox(height: 16),
-              // "All Notes" item. The `!_uncategorizedSelected`
-              // guard below matters: the Inbox row also carries a
-              // null category id, so without it both rows would
-              // highlight at once — the same state collision that
-              // made Inbox list every note before 0.1.190.
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 12),
-                child: SidebarItem(
-                  icon: Icons.menu_book_outlined,
-                  label: l10n.navAllNotes,
-                  selected: _selectedIndex == 1 &&
-                      _selectedCategoryId == null &&
-                      !_uncategorizedSelected,
-                  onTap: () {
-                    Navigator.of(context).pop(); // close drawer
-                    _selectedCategoryId = null;
-                    _uncategorizedSelected = false;
-                    _selectedIndex = 1;
-                    refreshState();
-                    _loadLearnerNotes(reset: true, query: _learnerSearchQuery);
-                  },
+        leading: settings
+            ? BackButton(onPressed: () => _selectActualIndex(1))
+            : Builder(
+                builder: (ctx) => IconButton(
+                  icon: const Icon(Icons.menu),
+                  tooltip: l10n.navNavigation,
+                  onPressed: () => Scaffold.of(ctx).openDrawer(),
                 ),
               ),
-              // Categories section
-              if (_allCategories.isNotEmpty) ...[
-                const SizedBox(height: 8),
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
-                  child: InkWell(
-                    onTap: () {
-                      _coursePanelExpanded = !_coursePanelExpanded;
-                      refreshState();
-                    },
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 8, vertical: 8),
-                      child: Row(
-                        children: [
-                          Expanded(
-                            child: Text(
-                              l10n.navCategories,
-                              style: Theme.of(context)
-                                  .textTheme
-                                  .titleSmall
-                                  ?.copyWith(fontWeight: FontWeight.w700),
-                            ),
-                          ),
-                          Icon(_coursePanelExpanded
-                              ? Icons.expand_less
-                              : Icons.expand_more),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-                if (_coursePanelExpanded)
-                  Expanded(
-                    child: Builder(builder: (context) {
-                      // 0.1.101: defensive pinning guard. Older builds
-                      // and some sync paths could leave a row titled
-                      // "Inbox" with `is_default == false`, which made
-                      // the pinned filter below come up empty and the
-                      // category vanished from the top of the sidebar
-                      // until "Restore default Inbox" got tapped from
-                      // Settings. Now we treat any Inbox-named row as
-                      // pinned so the user always sees it.
-                      final pinned = _allCategories
-                          .where(isCategoryPinned)
-                          .toList(growable: false);
-                      final draggable = _allCategories
-                          .where((c) => !isCategoryPinned(c))
-                          .toList(growable: false);
-                      emitSidebarPinDiagnostics(
-                        total: _allCategories.length,
-                        pinned: pinned.length,
-                      );
-                      return Column(
-                        children: [
-                          for (var ci = 0; ci < pinned.length; ci++)
-                            _StaggeredFadeIn(
-                              index: ci,
-                              slideOffset: const Offset(0.06, 0),
-                              child: Padding(
-                                padding:
-                                    const EdgeInsets.fromLTRB(12, 0, 12, 4),
-                                child: _buildDrawerCategoryRow(pinned[ci]),
-                              ),
-                            ),
-                          Expanded(
-                            child: ReorderableListView.builder(
-                              padding: const EdgeInsets.fromLTRB(12, 0, 12, 0),
-                              buildDefaultDragHandles: false,
-                              itemCount: draggable.length,
-                              onReorder: (oldIndex, newIndex) {
-                                if (newIndex > oldIndex) newIndex -= 1;
-                                final reordered =
-                                    List<Map<String, dynamic>>.from(draggable);
-                                final moved = reordered.removeAt(oldIndex);
-                                reordered.insert(newIndex, moved);
-                                _reorderCategories([...pinned, ...reordered]);
-                              },
-                              itemBuilder: (context, index) {
-                                final cat = draggable[index];
-                                final key = ValueKey(
-                                    'dcat-${cat['id']?.toString() ?? index}');
-                                return KeyedSubtree(
-                                  key: key,
-                                  child: _StaggeredFadeIn(
-                                    index: index + pinned.length,
-                                    slideOffset: const Offset(0.06, 0),
-                                    child: Padding(
-                                      padding: const EdgeInsets.only(bottom: 4),
-                                      child: ReorderableDragStartListener(
-                                        index: index,
-                                        child: _buildDrawerCategoryRow(cat),
-                                      ),
-                                    ),
-                                  ),
-                                );
-                              },
-                            ),
-                          ),
-                          Padding(
-                            padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
-                            child: SidebarItem(
-                              icon: Icons.add_circle_outline,
-                              label: l10n.navNewCategory,
-                              selected: false,
-                              onTap: () {
-                                Navigator.of(context).pop();
-                                _promptCreateCategory();
-                              },
-                            ),
-                          ),
-                        ],
-                      );
-                    }),
-                  )
-                else
-                  const Spacer(),
-              ] else ...[
-                const SizedBox(height: 8),
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
-                  child: SidebarItem(
-                    icon: Icons.add_circle_outline,
-                    label: l10n.navNewCategory,
-                    selected: false,
-                    onTap: () {
-                      Navigator.of(context).pop();
-                      _promptCreateCategory();
-                    },
-                  ),
-                ),
-                const Spacer(),
-              ],
-              // Settings at bottom
-              Padding(
-                padding: const EdgeInsets.fromLTRB(12, 0, 12, 16),
-                child: SidebarItem(
-                  icon: Icons.settings_outlined,
-                  label: l10n.navSettings,
-                  selected: _selectedIndex == 4,
-                  onTap: () {
-                    Navigator.of(context).pop();
-                    _selectActualIndex(4);
-                  },
-                ),
-              ),
-            ],
-          ),
-        ),
+        actions: [
+          if (!settings)
+            IconButton(
+              tooltip: l10n.navSettings,
+              icon: const Icon(Icons.settings_outlined),
+              onPressed: () => _selectActualIndex(4),
+            ),
+        ],
       ),
-      body: _buildBody(),
+      drawer: Drawer(child: SafeArea(child: _sidebar(context, drawer: true))),
+      body: SafeArea(top: false, child: _buildBody()),
     );
   }
 
-  /// Category row for the compact drawer. Closes the drawer on tap, then
-  /// selects the course. Long-press opens the edit dialog (same as wide).
-  Widget _buildDrawerCategoryRow(Map<String, dynamic> cat) {
-    return GestureDetector(
-      onLongPress: () {
-        Navigator.of(context).pop();
-        _promptEditCategory(cat);
-      },
-      onSecondaryTap: () {
-        Navigator.of(context).pop();
-        _promptEditCategory(cat);
-      },
-      child: SidebarItem(
-        icon: _courseIcon(cat),
-        label: cat['title']?.toString() ?? 'Category',
-        selected: (cat['is_uncategorized'] == true)
-                ? _uncategorizedSelected
-                : (!_uncategorizedSelected &&
-                    _selectedCategoryId == (cat['id'] as num?)?.toInt()),
-        onTap: () {
-          Navigator.of(context).pop();
-          _selectCourse(cat);
-        },
-      ),
-    );
-  }
-
-  /// Wide (horizontal) layout with category sidebar.
   Widget _buildWideScaffold(BuildContext context) {
-    final l10n = AppLocalizations.of(context);
-    final colorScheme = Theme.of(context).colorScheme;
+    final colors = Theme.of(context).colorScheme;
     return Scaffold(
       body: SafeArea(
         child: Row(
           children: [
-            // ---- Sidebar ----
-            Container(
-              width: 240,
-              decoration: BoxDecoration(
-                color: colorScheme.surface,
-                border: Border(
-                    right: BorderSide(color: colorScheme.outlineVariant)),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  const SizedBox(height: 20),
-                  // "All Notes" item
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                    child: SidebarItem(
-                      icon: Icons.menu_book_outlined,
-                      label: l10n.navAllNotes,
-                      selected:
-                          _selectedIndex == 1 &&
-                              _selectedCategoryId == null &&
-                              !_uncategorizedSelected,
-                      onTap: () {
-                        _selectedCategoryId = null;
-                        _uncategorizedSelected = false;
-                        _selectedIndex = 1;
-                        refreshState();
-                        _loadLearnerNotes(
-                            reset: true, query: _learnerSearchQuery);
-                      },
-                    ),
-                  ),
-                  // Categories section
-                  if (_allCategories.isNotEmpty) ...[
-                    const SizedBox(height: 8),
-                    Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 12),
-                      child: InkWell(
-                        onTap: () {
-                          _coursePanelExpanded = !_coursePanelExpanded;
-                          refreshState();
-                        },
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 8, vertical: 8),
-                          child: Row(
-                            children: [
-                              Expanded(
-                                child: Text(
-                                  l10n.navCategories,
-                                  style: Theme.of(context)
-                                      .textTheme
-                                      .titleSmall
-                                      ?.copyWith(fontWeight: FontWeight.w700),
-                                ),
-                              ),
-                              Icon(_coursePanelExpanded
-                                  ? Icons.expand_less
-                                  : Icons.expand_more),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                    if (_coursePanelExpanded)
-                      Expanded(
-                        child: Builder(builder: (context) {
-                          // Pin the default (Inbox) category at the
-                          // top so it stays out of the drag-reorder
-                          // zone. Same defensive title-fallback as
-                          // the compact layout above (0.1.101) so an
-                          // Inbox-named row pins even when
-                          // `is_default` got stripped on the way in.
-                          final pinned = _allCategories
-                              .where(isCategoryPinned)
-                              .toList(growable: false);
-                          final draggable = _allCategories
-                              .where((c) => !isCategoryPinned(c))
-                              .toList(growable: false);
-                          emitSidebarPinDiagnostics(
-                            total: _allCategories.length,
-                            pinned: pinned.length,
-                          );
-                          return Column(
-                            children: [
-                              for (var ci = 0; ci < pinned.length; ci++)
-                                _StaggeredFadeIn(
-                                  index: ci,
-                                  slideOffset: const Offset(0.06, 0),
-                                  child: Padding(
-                                    padding:
-                                        const EdgeInsets.fromLTRB(12, 0, 12, 4),
-                                    child: _buildCategoryRow(pinned[ci]),
-                                  ),
-                                ),
-                              Expanded(
-                                child: ReorderableListView.builder(
-                                  padding:
-                                      const EdgeInsets.fromLTRB(12, 0, 12, 0),
-                                  buildDefaultDragHandles: false,
-                                  itemCount: draggable.length,
-                                  onReorder: (oldIndex, newIndex) {
-                                    // Flutter's ReorderableListView passes
-                                    // newIndex as the target slot *before*
-                                    // removal, so shift it left when moving
-                                    // down the list.
-                                    if (newIndex > oldIndex) newIndex -= 1;
-                                    final reordered =
-                                        List<Map<String, dynamic>>.from(
-                                            draggable);
-                                    final moved = reordered.removeAt(oldIndex);
-                                    reordered.insert(newIndex, moved);
-                                    // _reorderCategories synchronously updates
-                                    // _localCourses/_courses via setState, so
-                                    // the next rebuild already reflects the
-                                    // new order — no local mutation needed.
-                                    _reorderCategories(
-                                        [...pinned, ...reordered]);
-                                  },
-                                  itemBuilder: (context, index) {
-                                    final cat = draggable[index];
-                                    final key = ValueKey(
-                                        'cat-${cat['id']?.toString() ?? index}');
-                                    return KeyedSubtree(
-                                      key: key,
-                                      child: _StaggeredFadeIn(
-                                        index: index + pinned.length,
-                                        slideOffset: const Offset(0.06, 0),
-                                        child: Padding(
-                                          padding:
-                                              const EdgeInsets.only(bottom: 4),
-                                          child: ReorderableDragStartListener(
-                                            index: index,
-                                            child: _buildCategoryRow(cat),
-                                          ),
-                                        ),
-                                      ),
-                                    );
-                                  },
-                                ),
-                              ),
-                              Padding(
-                                padding:
-                                    const EdgeInsets.fromLTRB(12, 4, 12, 8),
-                                child: SidebarItem(
-                                  icon: Icons.add_circle_outline,
-                                  label: l10n.navNewCategory,
-                                  selected: false,
-                                  onTap: _promptCreateCategory,
-                                ),
-                              ),
-                            ],
-                          );
-                        }),
-                      )
-                    else
-                      const Spacer(),
-                  ] else ...[
-                    const SizedBox(height: 8),
-                    Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 12),
-                      child: SidebarItem(
-                        icon: Icons.add_circle_outline,
-                        label: l10n.navNewCategory,
-                        selected: false,
-                        onTap: _promptCreateCategory,
-                      ),
-                    ),
-                    const Spacer(),
-                  ],
-                  // Settings at bottom
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(12, 0, 12, 16),
-                    child: SidebarItem(
-                      icon: Icons.settings_outlined,
-                      label: l10n.navSettings,
-                      selected: _selectedIndex == 4,
-                      onTap: () => _selectActualIndex(4),
-                    ),
-                  ),
-                ],
-              ),
+            Material(
+              color: colors.surface,
+              child: SizedBox(width: 248, child: _sidebar(context)),
             ),
-            // ---- Main content ----
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  if (_showWidePageHeader(_selectedIndex))
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(24, 24, 24, 0),
-                      child: Text(
-                        _AppShellState._titles[_selectedIndex],
-                        style: Theme.of(context)
-                            .textTheme
-                            .headlineSmall
-                            ?.copyWith(fontWeight: FontWeight.w700),
-                      ),
-                    ),
-                  Expanded(child: _buildBody()),
-                ],
+            VerticalDivider(width: 1, color: colors.outlineVariant),
+            Expanded(child: _buildBody()),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Only the handle starts a drag. A swipe on the row scrolls normally
+  /// and long-press / secondary click still opens category actions.
+  Widget _sidebar(BuildContext context, {bool drawer = false}) {
+    final l10n = AppLocalizations.of(context);
+    final categories = _allCategories;
+    final inbox = categories.first;
+    final draggable = categories.skip(1).toList(growable: false);
+    void close() {
+      if (drawer) Navigator.of(context).pop();
+    }
+
+    Widget category(Map<String, dynamic> item) {
+      final isInbox = _isUncategorizedFolder(item);
+      void edit() {
+        close();
+        _promptEditCategory(item);
+      }
+
+      return GestureDetector(
+        onLongPress: edit,
+        onSecondaryTap: edit,
+        child: SidebarItem(
+          label: item['title']?.toString() ?? l10n.navCategories,
+          icon: _courseIcon(item),
+          selected: _selectedIndex == 1 &&
+              (isInbox
+                  ? _uncategorizedSelected
+                  : !_uncategorizedSelected &&
+                      _selectedCategoryId == item['id']),
+          onTap: () {
+            close();
+            _selectCourse(item);
+          },
+        ),
+      );
+    }
+
+    return ReorderableListView.builder(
+      padding: const EdgeInsets.fromLTRB(12, 16, 12, 12),
+      buildDefaultDragHandles: false,
+      header: Column(
+        children: [
+          SidebarItem(
+            icon: Icons.menu_book_outlined,
+            label: l10n.navAllNotes,
+            selected: _selectedIndex == 1 &&
+                _selectedCategoryId == null &&
+                !_uncategorizedSelected,
+            onTap: () {
+              close();
+              _selectCourse(null);
+            },
+          ),
+          category(inbox),
+          const Divider(),
+          Row(
+            children: [
+              Expanded(
+                child: TextButton.icon(
+                  onPressed: () {
+                    _coursePanelExpanded = !_coursePanelExpanded;
+                    refreshState();
+                  },
+                  icon: Icon(
+                    _coursePanelExpanded
+                        ? Icons.expand_less
+                        : Icons.expand_more,
+                  ),
+                  label: Text(
+                    l10n.navCategories,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ),
+              IconButton(
+                onPressed: () {
+                  close();
+                  _promptCreateCategory();
+                },
+                icon: const Icon(Icons.create_new_folder_outlined),
+                tooltip: l10n.navNewCategory,
+              ),
+            ],
+          ),
+        ],
+      ),
+      itemCount: _coursePanelExpanded ? draggable.length : 0,
+      itemBuilder: (context, index) {
+        final item = draggable[index];
+        return Row(
+          key: ValueKey('category-${item['id']}'),
+          children: [
+            Expanded(child: category(item)),
+            ReorderableDragStartListener(
+              index: index,
+              child: const SizedBox.square(
+                dimension: 44,
+                child: Icon(Icons.drag_indicator, size: 20),
               ),
             ),
           ],
-        ),
+        );
+      },
+      onReorder: (from, to) {
+        if (to > from) to--;
+        final order = [...draggable];
+        order.insert(to, order.removeAt(from));
+        _reorderCategories(order);
+      },
+      footer: Column(
+        children: [
+          const Divider(),
+          SidebarItem(
+            icon: Icons.settings_outlined,
+            label: l10n.navSettings,
+            selected: _selectedIndex == 4,
+            onTap: () {
+              close();
+              _selectActualIndex(4);
+            },
+          ),
+        ],
       ),
     );
   }
@@ -481,9 +207,10 @@ extension _AppShellBuildHelpersX on _AppShellState {
               LoadErrorBanner(
                 message: _errorMessage!,
                 source: 'Editor.Startup/initial_data',
-                onWorkOffline: _localSettings['offline_mode'] != true
-                    ? _workOffline
-                    : null,
+                onWorkOffline:
+                    !inFolderMode && _localSettings['offline_mode'] != true
+                        ? _workOffline
+                        : null,
                 onRetry: _retryStartup,
                 onDismiss: () {
                   _errorMessage = null;
@@ -522,82 +249,12 @@ extension _AppShellBuildHelpersX on _AppShellState {
   Widget _buildPage() {
     switch (_selectedIndex) {
       case 1:
-        // Local-draft visibility rules:
-        //
-        //   1. No category selected → show every local draft
-        //      (the "All Notes" pseudo-category).
-        //   2. Scope dropdown explicitly set to "Local drafts only"
-        //      → drop the category filter and show every local draft
-        //      so the user can see ALL of them (the whole point of
-        //      that filter — they want to triage local drafts across
-        //      categories without switching the sidebar selection).
-        //   3. Otherwise → scope to the active course so we don't
-        //      mix unrelated drafts from other categories.
-        final showAllLocalDrafts =
-            _selectedCourse == null || _learnerSearchScope == 'local';
-        final scopedLocalDrafts = showAllLocalDrafts
-            ? _localDrafts
-            : _localNotesForCourse(_selectedCourse!);
-        return _LearnerPage(
-          notes: _learnerNotes,
-          localDrafts: scopedLocalDrafts,
-          courses: [..._localCourses, ..._courses],
-          selectedNote: _selectedNote,
-          editorMode: _settings?['editor_mode']?.toString() ?? 'P',
-          hasMoreNotes: _hasMoreLearnerNotes,
-          isLoadingMore: _isLoadingMoreNotes,
-          searchQuery: _learnerSearchQuery,
-          searchScope: _learnerSearchScope,
-          isAuthenticated: _token != null && _token!.isNotEmpty,
-          isLocalCourseSelected: isLocalCourse(_selectedCourse),
-          currentUsername: _profile?['username']?.toString() ?? '',
-          apiBaseUrl: _localSettings['api_base_url']?.toString() ??
-              _httpClient?.baseUrl,
-          onSearchChanged: (value) =>
-              _loadLearnerNotes(reset: true, query: value),
-          onSearchScopeChanged: (value) =>
-              _loadLearnerNotes(reset: true, scope: value),
-          onLoadMore: () => _loadLearnerNotes(),
-          onOpenNote: _selectNote,
-          onFetchNoteDetail: _fetchNoteDetail,
-          onCreateNote: _createNote,
-          onImportMarkdown: _importMarkdownNote,
-          onExportNote: _exportNote,
-          onSaveNote: _saveNote,
-          onGetNoteHistory: _getNoteHistory,
-          onSnapshotNote: _snapshotNote,
-          onRestoreNoteVersion: _restoreNoteVersion,
-          onStartNoteSession: _startNoteSession,
-          onFinishNoteSession: _finishNoteSession,
-          onDeleteNote: _deleteNoteToRecycleBin,
-          onSyncLocalDraft: _syncLocalDraft,
-          onSyncAllLocalDrafts: _syncAllLocalDrafts,
-          onLogEvent: ({
-            required source,
-            required message,
-            level = DebugLogLevel.info,
-            durationMs,
-          }) =>
-              log(
-            source: source,
-            message: message,
-            level: level,
-            durationMs: durationMs,
-          ),
-          onUploadAttachment: _uploadNoteAttachment,
-          onUploadCover: _token != null
-              ? (noteId, file) =>
-                  widget.client.uploadNoteCoverImage(_token!, noteId, file)
-              : null,
-          onDeleteCover: _token != null
-              ? (noteId) => widget.client.deleteNoteCoverImage(_token!, noteId)
-              : null,
-          offlineMode: !inFolderMode && _localSettings['offline_mode'] == true,
-          onLoadPublicNotes: () => _loadLearnerNotes(),
-        );
+        return _buildLibrary(context);
       case 4:
         return _SettingsPage(
           profile: _profile,
+          courseSyncBuilder: githubCourseSyncBuilder(_courses),
+          canSync: _maySync && !_folderPending,
           settings: _settings,
           localSettings: _localSettings,
           localStats: _localStats,
@@ -613,114 +270,115 @@ extension _AppShellBuildHelpersX on _AppShellState {
           localFolderOption: _folderSignInOption(),
           localFolderCard: _folderStatusCard(),
           onPing: _pingThroughFolderClient,
-          onBindCasdoor: cloudOnly((_casdoorConfigured && _token != null)
-              ? () => launchOAuth('casdoor', intent: 'bind')
-              : null),
-          onUnlinkCasdoor: cloudOnly((_casdoorConfigured && _token != null)
-              ? () async {
-                  try {
-                    await widget.client.casdoorUnlink(_token!);
-                    if (mounted) {
-                      _settings = {
-                        ..._settings ?? <String, dynamic>{},
-                        'casdoor_linked': false,
-                      };
-                      refreshState();
+          onBindCasdoor: cloudOnly(
+            (_casdoorConfigured && _token != null)
+                ? () => launchOAuth('casdoor', intent: 'bind')
+                : null,
+          ),
+          onUnlinkCasdoor: cloudOnly(
+            (_casdoorConfigured && _token != null)
+                ? () async {
+                    try {
+                      await widget.client.casdoorUnlink(_token!);
+                      if (mounted) {
+                        _settings = {
+                          ..._settings ?? <String, dynamic>{},
+                          'casdoor_linked': false,
+                        };
+                        refreshState();
+                      }
+                    } catch (error) {
+                      if (mounted)
+                        showCopyableSnackBar(
+                          context,
+                          'Account not unlinked: Editor.Auth/unlink — ${describeRequestFailure(error)}.',
+                          isError: true,
+                        );
                     }
-                  } catch (_) {/* swallowed; UI stays stale */}
-                }
-              : null),
-          onRotateApiKey: cloudOnly(_token != null
-              ? () async {
-                  try {
-                    final result = await widget.client.rotateApiKey(_token!);
-                    // Merge the new prefix into the in-memory settings so the
-                    // UI shows the updated masked value after rebuild.
-                    final newPrefix =
-                        result['api_key_prefix']?.toString() ?? '';
-                    if (newPrefix.isNotEmpty && mounted) {
-                      _settings = {
-                        ..._settings ?? <String, dynamic>{},
-                        'api_key_prefix': newPrefix,
-                      };
-                      refreshState();
-                    }
-                    log(
-                      level: DebugLogLevel.info,
-                      source: 'Editor.UI',
-                      message: 'API key rotated: Editor.UI/api_key.rotate — '
-                          'new prefix ${newPrefix.isEmpty ? "<unknown>" : newPrefix}; '
-                          'the previous key is now invalid.',
-                    );
-                    return result;
-                  } catch (e) {
-                    // A stale Casdoor session is the common cause: the app
-                    // renders from local cache so it looks signed in, but
-                    // this direct server call 401s. Log the effective cause
-                    // so the Debug log explains the SnackBar.
-                    log(
-                      level: DebugLogLevel.warning,
-                      source: 'Editor.UI',
-                      message: 'API key was NOT rotated: '
-                          'Editor.UI/api_key.rotate — '
-                          '${e.toString().replaceFirst('Exception: ', '')} '
-                          '(if this is a 401, the sign-in session has '
-                          'expired — sign in again and retry).',
-                    );
-                    rethrow;
                   }
-                }
-              : null),
-          onSaveMcpSkill: cloudOnly(_token != null
-              ? (String skillMd) async {
-                  try {
-                    final result = await widget.client.updateSettings(
-                      _token!,
-                      {'mcp_skill_md': skillMd},
-                    );
-                    if (mounted) {
-                      _settings = {
-                        ..._settings ?? <String, dynamic>{},
-                        'mcp_skill_md':
-                            result['mcp_skill_md']?.toString() ?? skillMd,
-                      };
-                      refreshState();
+                : null,
+          ),
+          onRotateApiKey: cloudOnly(
+            _token != null
+                ? () async {
+                    try {
+                      final result = await widget.client.rotateApiKey(_token!);
+                      // Merge the new prefix into the in-memory settings so the
+                      // UI shows the updated masked value after rebuild.
+                      final newPrefix =
+                          result['api_key_prefix']?.toString() ?? '';
+                      if (newPrefix.isNotEmpty && mounted) {
+                        _settings = {
+                          ..._settings ?? <String, dynamic>{},
+                          'api_key_prefix': newPrefix,
+                        };
+                        refreshState();
+                      }
+                      log(
+                        level: DebugLogLevel.info,
+                        source: 'Editor.UI',
+                        message: 'API key rotated: Editor.UI/api_key.rotate — '
+                            'the previous key is now invalid.',
+                      );
+                      return result;
+                    } catch (e) {
+                      // A stale Casdoor session is the common cause: the app
+                      // renders from local cache so it looks signed in, but
+                      // this direct server call 401s. Log the effective cause
+                      // so the Debug log explains the SnackBar.
+                      log(
+                        level: DebugLogLevel.warning,
+                        source: 'Editor.UI',
+                        message: 'API key was NOT rotated: '
+                            'Editor.UI/api_key.rotate — '
+                            '${e.toString().replaceFirst('Exception: ', '')} '
+                            '(if this is a 401, the sign-in session has '
+                            'expired — sign in again and retry).',
+                      );
+                      rethrow;
                     }
-                    return const ActionFeedback(
-                      message: 'Agent skill saved.',
-                    );
-                  } catch (e) {
-                    final msg = e.toString().replaceFirst('Exception: ', '');
-                    return ActionFeedback(
-                      message: 'Agent skill not saved: '
-                          'Editor.Settings/skill.save — $msg.',
-                      isError: true,
-                    );
                   }
-                }
-              : null),
+                : null,
+          ),
+          onSaveMcpSkill: cloudOnly(
+            _token != null
+                ? (String skillMd) async {
+                    try {
+                      final result = await widget.client.updateSettings(
+                        _token!,
+                        {'mcp_skill_md': skillMd},
+                      );
+                      if (mounted) {
+                        _settings = {
+                          ..._settings ?? <String, dynamic>{},
+                          'mcp_skill_md':
+                              result['mcp_skill_md']?.toString() ?? skillMd,
+                        };
+                        refreshState();
+                      }
+                      return const ActionFeedback(
+                        message: 'Agent skill saved.',
+                      );
+                    } catch (e) {
+                      final msg = e.toString().replaceFirst('Exception: ', '');
+                      return ActionFeedback(
+                        message: 'Agent skill not saved: '
+                            'Editor.Settings/skill.save — $msg.',
+                        isError: true,
+                      );
+                    }
+                  }
+                : null,
+          ),
           // Folder mode sends no GitHub status request until Phase 5 (9.3).
           githubSyncCardBuilder: cloudOnly(_token != null
               ? () => GithubSyncExperimentalCard(
-                    appId: 'editor',
+                    key: ObjectKey(_token),
+                    apiBaseUrl: _httpClient?.baseUrl,
                     onLoadStatus: () => widget.client.githubSyncStatus(_token!),
                     onListRepos: () => widget.client.githubSyncRepos(_token!),
-                    onConnect: ({
-                      required String installationId,
-                      String? accountLogin,
-                      String? repoFullName,
-                      String? repoDefaultBranch,
-                    }) =>
-                        widget.client.githubSyncCallback(_token!, {
-                      'installation_id': installationId,
-                      if (accountLogin != null && accountLogin.isNotEmpty)
-                        'account_login': accountLogin,
-                      if (repoFullName != null && repoFullName.isNotEmpty)
-                        'repo_full_name': repoFullName,
-                      if (repoDefaultBranch != null &&
-                          repoDefaultBranch.isNotEmpty)
-                        'repo_default_branch': repoDefaultBranch,
-                    }),
+                    onConnect: (payload) =>
+                        widget.client.githubSyncCallback(_token!, payload),
                     onPushNow: ({bool includeAssets = false}) =>
                         widget.client.githubSyncPush(
                       _token!,
@@ -742,13 +400,13 @@ extension _AppShellBuildHelpersX on _AppShellState {
               LocalFolderMessages.templateCoursesNotRestored),
           onRestoreLocalStarterTemplate: _restoreLocalStarterTemplate,
           onExportLocalData: _exportLocalArchive,
-          onRestoreFromLocalImport: _restoreFromLocalImport,
+          onRestoreFromLocalImport: cloudOnly(_restoreFromLocalImport),
           onImportAppleJournal: _importAppleJournalArchive,
           onClearLegacyStorage: _clearLegacySharedStorage,
           onReplayTour: _replayOnboarding,
           onSetLocale: _setLocale,
           currentLocale: _localSettings['locale']?.toString() ?? 'system',
-          onProbeStorageArch: _probeStorageArch,
+          onProbeStorageArch: cloudOnly(_probeStorageArch),
           onOpenLocalRecycleBin: _openLocalRecycleBinDialog,
           localTrashedDraftCount: _localTrashedDrafts.length,
           localTrashedCourseCount: _localTrashedCourses.length,
@@ -765,17 +423,6 @@ extension _AppShellBuildHelpersX on _AppShellState {
       default:
         return const SizedBox.shrink();
     }
-  }
-
-  /// True iff *course* should pin to the top of the sidebar's
-  /// Categories block.
-  ///
-  /// 0.1.120: only the synthetic uncategorized bucket pins. Every
-  /// real Course row is freely reorderable now — the pre-refactor
-  /// "is_default OR title=='inbox'" heuristic was retired along with
-  /// `Course.is_default`.
-  bool isCategoryPinned(Map<String, dynamic> course) {
-    return course['is_uncategorized'] == true;
   }
 
   /// Build the synthetic uncategorized folder row that pins to the
@@ -796,69 +443,5 @@ extension _AppShellBuildHelpersX on _AppShellState {
       'title': label,
       'is_uncategorized': true,
     };
-  }
-
-  /// Diagnostic: emit a debug-log line per sidebar rebuild that
-  /// records `total` categories vs `pinned` count, plus a sample of
-  /// the first 5 rows' `id`/`title`/`is_default`/source-list so the
-  /// user can paste a single log line that fully describes what's
-  /// in their sidebar. Goes warning when `pinned == 0 && total > 0`
-  /// — that case is the "Inbox vanished from my sidebar" symptom
-  /// users have reported across releases, where the seed flag got
-  /// stripped server- or persistence-side. Filter by
-  /// `Editor.UI/sidebar.pin_diagnostics` in the Debug Log card to
-  /// see the breadcrumbs.
-  ///
-  /// Throttled: re-emits only when the category set composition
-  /// changes (different ids, titles, flags, or list-of-origin). The
-  /// dedupe key is parked on `_AppShellState._lastSidebarPinDiagnosticKey`
-  /// because Dart extensions cannot declare instance fields. Without
-  /// dedupe this fires ~120×/second on a busy editor (every rebuild
-  /// of the sidebar tree), drowning the log card.
-  void emitSidebarPinDiagnostics({
-    required int total,
-    required int pinned,
-  }) {
-    final cats = _allCategories;
-    final localIds =
-        _localCourses.map((c) => c['id']?.toString() ?? '').toSet();
-    String describe(Map<String, dynamic> c) {
-      final id = c['id']?.toString() ?? '<noid>';
-      final title =
-          (c['title']?.toString() ?? '<untitled>').replaceAll('|', '/');
-      final isDefault = c['is_default'] == true ? 'default' : 'plain';
-      final origin = localIds.contains(id) ? 'local' : 'cloud';
-      final pinnedFlag = isCategoryPinned(c) ? 'pin' : 'drag';
-      return '#$id "$title" $isDefault/$origin/$pinnedFlag';
-    }
-
-    final sampleCount = cats.length > 5 ? 5 : cats.length;
-    final sample = [
-      for (var i = 0; i < sampleCount; i++) describe(cats[i]),
-    ].join(' | ');
-    final overflow = cats.length > sampleCount
-        ? ' (+${cats.length - sampleCount} more)'
-        : '';
-    final key =
-        'total=$total pinned=$pinned signedIn=${_token != null && _token!.isNotEmpty} '
-        'rows=$sample$overflow';
-    if (_lastSidebarPinDiagnosticKey == key) return;
-    _lastSidebarPinDiagnosticKey = key;
-    log(
-      level: pinned == 0 && total > 0
-          ? DebugLogLevel.warning
-          : DebugLogLevel.debug,
-      source: 'Editor.UI/sidebar.pin_diagnostics',
-      message: 'Sidebar Categories rebuilt: '
-          'Editor.UI/sidebar.pin_diagnostics — '
-          'total=$total pinned=$pinned signedIn='
-          '${_token != null && _token!.isNotEmpty}. '
-          'Rows: $sample$overflow. '
-          'Pinned counts rows where `is_default == true` OR title '
-          'casefolds to "inbox". A `pinned=0` warning with `total>0` '
-          'means neither signal matched any row — paste this line so '
-          'we can see the actual title/flag/origin tuple. Tap '
-          '"Restore default Inbox" in Settings to reseed.',
-    );
   }
 }

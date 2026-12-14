@@ -19,7 +19,7 @@ class _PortalFolder {
 
   /// The controller whose `open()` a shell already started: the portal
   /// builds one shell per route, and only the first one opens the folder.
-  static LocalFolderController? opened;
+  static final opening = Expando<Future<void>>();
 
   static void log(LocalFolderLogLevel level, String message) =>
       logTarget?.call(level, message);
@@ -27,6 +27,8 @@ class _PortalFolder {
 
 /// Per-shell folder bookkeeping (extensions cannot declare fields).
 class _FolderSessionState {
+  String? movedItemsMessage;
+
   /// The `local_folder` step of this shell finished; from then on the shell
   /// starts the folder session itself when the folder becomes active (T1).
   bool stepDone = false;
@@ -41,15 +43,9 @@ class _FolderSessionState {
   bool precedenceShown = false;
 
   /// A folder session start is running.
-  bool starting = false;
+  Completer<void>? opening;
+  bool get starting => opening != null;
 }
-
-/// 2.10 rule 3: the folder this app already pushed its browser data into.
-const String _kFolderPushedKey = 'notechondria.portal.folder_pushed';
-
-/// 7.1 step 3: browser-local planner events the folder accepted, kept for
-/// 30 days (`{folder_id, pushed_at, events, feeds}`).
-const String _kPushedToFolderKey = 'notechondria.portal.pushed_to_folder';
 
 final RegExp _folderLogSource = RegExp(r'Shared\.LocalFolder(?:\.\w+)?/[\w.]+');
 
@@ -109,6 +105,16 @@ extension _AppShellLocalFolderX on _AppShellState {
   void _onLocalFolderChanged() {
     if (!mounted) return;
     final folder = _folder!;
+    // Disconnect runs the mixin callback only on its initiating route.
+    // Drop stale identity and rows from every other mounted route too.
+    if (folder.state == LocalFolderState.disconnected &&
+        (_hasFolderSession || _token == kLocalFolderToken)) {
+      _token = null;
+      _profile = null;
+      _settings = null;
+      _deletedNotes = const [];
+      _clearFolderSessionFields();
+    }
     if (inFolderMode && _kFolderPendingStates.contains(folder.state)) {
       _folderSession.sawPending = true;
     }
@@ -120,6 +126,21 @@ extension _AppShellLocalFolderX on _AppShellState {
       unawaited(_startFolderSession(restore: _folderSession.sawPending));
     }
     refreshState();
+  }
+
+  Future<void> _reloadFolderContents() async {
+    final courseId = _courseOpen ? (_selectedCourse?['id']) : null;
+    _discover.loaded = _mine.loaded = false;
+    await _loadInitialData();
+    if (!mounted || !inFolderMode || !_courseOpen || courseId == null) return;
+    final selected = _selectedCourse;
+    if (selected == null || selected['id'] != courseId) {
+      _courseOpen = false;
+      _courseNotes = const [];
+      refreshState();
+      return;
+    }
+    if (_selectedIndex == 2) await _selectCourse(selected);
   }
 
   // --- startup (2.9) ---
@@ -182,12 +203,7 @@ extension _AppShellLocalFolderX on _AppShellState {
 
     folder.addListener(progress);
     try {
-      if (!identical(_PortalFolder.opened, folder)) {
-        _PortalFolder.opened = folder;
-        await folder.open();
-      } else {
-        await folder.waitWhileOpening(const Duration(seconds: 30));
-      }
+      await (_PortalFolder.opening[folder] ??= folder.open());
     } finally {
       folder.removeListener(progress);
     }
@@ -277,13 +293,8 @@ extension _AppShellLocalFolderX on _AppShellState {
 
   // --- the folder session (2.9 step 3, 7.1) ---
 
-  /// `applyAuthPayload` with the folder payload. On this app's first start
-  /// in a folder the 7.1 push runs first: the in-memory token is set (the
-  /// course push needs one), courses go in, then the local planner events
-  /// with `client_local_id`; the drafts follow inside `applyAuthPayload`.
-  /// A connect whose session the listener already started is not repeated;
-  /// a Reconnect re-applies the payload, which also pushes the drafts that
-  /// failed while the folder was away.
+  /// Session setup owns course and draft migration, including its
+  /// account ownership guard. Legacy items stay in the browser archive.
   Future<void> _startFolderSession({required bool restore}) async {
     final folder = _folder;
     final record = folder?.record;
@@ -294,32 +305,31 @@ extension _AppShellLocalFolderX on _AppShellState {
         (!restore && _hasFolderSession)) {
       return;
     }
-    _folderSession.starting = true;
+    _folderSession.opening = Completer<void>();
     try {
-      final prefs = await SharedPreferences.getInstance();
-      final firstStart = prefs.getString(_kFolderPushedKey) != record.folderId;
       final drafts = _localDrafts.length;
       final courses = _localCourses.length;
-      var events = (pushed: 0, failed: 0);
-      if (firstStart) {
-        _token = kLocalFolderToken;
-        final courseIds = await _pushLocalCoursesToFolder();
-        events = await _pushLocalEventsToFolder(record, courseIds);
-      }
       final session = await widget.client.checkSession(kLocalFolderToken);
+      if (!mounted || !inFolderMode || folder.record != record) return;
+      if (!_hasFolderSession) _clearFolderSessionFields();
       await applyAuthPayload({
         ...session,
         'token': kLocalFolderToken,
-        'folder_session': restore && !firstStart ? 'restore' : 'pick',
+        'folder_session': restore ? 'restore' : 'pick',
       });
-      if (firstStart) {
-        // A failed event push runs again at the next start; the folder
-        // upserts on client_local_id, so a repeat never duplicates.
-        if (events.failed == 0) {
-          await prefs.setString(_kFolderPushedKey, record.folderId);
-        }
-        _logBrowserDataMoved(record.folderName, drafts - _localDrafts.length,
-            courses - _localCourses.length, events.pushed);
+      if (!mounted || !inFolderMode) return;
+      final movedDrafts = drafts - _localDrafts.length;
+      final movedCourses = courses - _localCourses.length;
+      if (movedDrafts > 0 || movedCourses > 0) {
+        final message = 'Browser data moved: Shared.LocalFolder/connect — '
+            "$movedDrafts drafts and $movedCourses courses moved to '${record.folderName}'. "
+            'The local recycle bin keeps copies for 30 days.';
+        _folderSession.movedItemsMessage = message;
+        log(
+            level: DebugLogLevel.info,
+            source: 'Shared.LocalFolder/connect',
+            message: message);
+        showMessage(message);
       }
     } catch (error) {
       if (!_hasFolderSession) _token = null;
@@ -333,154 +343,14 @@ extension _AppShellLocalFolderX on _AppShellState {
       refreshState();
       return;
     } finally {
-      _folderSession.starting = false;
+      _folderSession.opening?.complete();
+      _folderSession.opening = null;
     }
+    if (mounted && _hasFolderSession) refreshState();
     if (_folderSession.pendingCourseLink && mounted) {
       _folderSession.pendingCourseLink = false;
       await _openInitialCourseDeepLink();
     }
-  }
-
-  /// 7.1 step 2: each browser-local course through `_syncLocalCourse`
-  /// (upsert on `client_course_id`; drafts are remapped, the local copy goes
-  /// to the local recycle bin). Returns local id -> folder id for step 3.
-  Future<Map<int, int>> _pushLocalCoursesToFolder() async {
-    final ids = <int, int>{};
-    for (final course in List<Map<String, dynamic>>.from(_localCourses)) {
-      final localId = (course['id'] as num?)?.toInt();
-      try {
-        final created = await _syncLocalCourse(course);
-        final folderId = (created['id'] as num?)?.toInt();
-        if (localId != null && folderId != null) ids[localId] = folderId;
-      } catch (error) {
-        log(
-          level: DebugLogLevel.warning,
-          source: 'Portal.Sync.Courses/push',
-          message: 'Local category not synced: Portal.Sync.Courses/push '
-              "\u2014 '${course['title']}' "
-              '(${describeRequestFailure(error)}). Kept locally; will retry '
-              'on next sync.',
-        );
-      }
-    }
-    return ids;
-  }
-
-  /// 7.1 step 3: the portal's `local-<micros>` events, with `course_id`
-  /// rewritten through [courseIds] and `client_local_id = "portal:<id>"`.
-  /// An accepted event leaves the visible local list for the 30-day
-  /// recovery list; a refused one stays local.
-  Future<({int pushed, int failed})> _pushLocalEventsToFolder(
-      StorageModeRecord record, Map<int, int> courseIds) async {
-    final pushed = <Map<String, dynamic>>[];
-    final kept = <Map<String, dynamic>>[];
-    String? firstCause;
-    for (final event in _localEvents) {
-      final title = event['title']?.toString() ?? '';
-      final localCourse = (event['course_id'] as num?)?.toInt();
-      int? courseId = localCourse;
-      if (localCourse != null && courseIds.containsKey(localCourse)) {
-        courseId = courseIds[localCourse];
-      } else if (localCourse != null && localCourse < 0) {
-        courseId = null;
-        log(
-          level: DebugLogLevel.warning,
-          source: 'Portal.Sync.Events/push',
-          message: 'Planner event course dropped: Portal.Sync.Events/push '
-              "\u2014 '$title' referred to local category $localCourse, "
-              'which was not copied into the folder; the event is '
-              'uncategorized.',
-        );
-      }
-      try {
-        await widget.client.createPlannerEvent(kLocalFolderToken, {
-          for (final key in const [
-            'title',
-            'event_date',
-            'starts_at',
-            'ends_at',
-            'difficulty_weight',
-            'description',
-            'is_completed',
-            'completed_at',
-          ])
-            key: event[key],
-          // The repeat rule, sent only when set: the folder refuses a null
-          // recurrence_freq or recurrence_interval.
-          for (final key in const [
-            'recurrence_freq',
-            'recurrence_interval',
-            'recurrence_end_date',
-            'recurrence_count',
-          ])
-            if (event[key] != null) key: event[key],
-          'course_id': courseId,
-          'client_local_id': 'portal:${event['id']}',
-        });
-        pushed.add(event);
-      } catch (error) {
-        firstCause ??= describeRequestFailure(error);
-        kept.add(event);
-      }
-    }
-    if (pushed.isNotEmpty) {
-      // The recovery copy is written before the events leave the list.
-      await _recordPushedToFolder(record.folderId, pushed);
-      _localEvents = kept;
-      await _LocalAppStore.saveEvents(_localEvents);
-    }
-    if (kept.isNotEmpty) {
-      log(
-        level: DebugLogLevel.warning,
-        source: 'Portal.Sync.Events/push',
-        message: 'Planner events not moved: Portal.Sync.Events/push \u2014 '
-            '${kept.length} of ${kept.length + pushed.length} local events '
-            "were not accepted by '${record.folderName}' ($firstCause); "
-            'they stay in this browser and the push runs again at the next '
-            'start.',
-      );
-    }
-    return (pushed: pushed.length, failed: kept.length);
-  }
-
-  /// Appends [events] to the recovery list of [folderId], dropping a list
-  /// older than 30 days or of another folder (7.1 step 3).
-  Future<void> _recordPushedToFolder(
-      String folderId, List<Map<String, dynamic>> events) async {
-    final prefs = await SharedPreferences.getInstance();
-    final now = DateTime.now().toUtc();
-    var previous = const <dynamic>[];
-    try {
-      final raw = jsonDecode(prefs.getString(_kPushedToFolderKey) ?? '{}');
-      final at = DateTime.tryParse('${raw['pushed_at']}');
-      if (raw['folder_id'] == folderId &&
-          at != null &&
-          now.difference(at).inDays < 30) {
-        previous = raw['events'] as List<dynamic>? ?? const [];
-      }
-    } catch (_) {/* a damaged list is replaced */}
-    await prefs.setString(
-        _kPushedToFolderKey,
-        jsonEncode({
-          'folder_id': folderId,
-          'pushed_at': now.toIso8601String(),
-          'events': [...previous, ...events],
-          'feeds': const <Object>[],
-        }));
-  }
-
-  void _logBrowserDataMoved(String name, int drafts, int courses, int events) {
-    final message = 'Browser data moved: Shared.LocalFolder/connect \u2014 '
-        '$drafts drafts, $courses courses, and $events planner items from '
-        "this browser are now in '$name'; this browser keeps recoverable "
-        'copies for 30 days (drafts and courses in the local recycle bin, '
-        'planner items in a recovery list).';
-    log(
-      level: DebugLogLevel.info,
-      source: 'Shared.LocalFolder/connect',
-      message: message,
-    );
-    if (drafts + courses + events > 0) showMessage(message);
   }
 
   // --- widgets ---
@@ -488,7 +358,7 @@ extension _AppShellLocalFolderX on _AppShellState {
   /// The reconnect view in place of the shell while the folder is pending.
   Widget? _folderGateView() {
     final folder = _folder;
-    if (folder == null || !_folderPending) return null;
+    if (folder == null || !_folderPending || _hasFolderSession) return null;
     return Scaffold(
       body: SafeArea(
         child: SingleChildScrollView(
@@ -505,9 +375,19 @@ extension _AppShellLocalFolderX on _AppShellState {
   /// The 2.10 rule 5 banners (other tabs) above the shell, web builds only.
   Widget _withFolderBanner(Widget child) {
     final folder = _folder;
-    if (folder == null || !folder.platform.isWeb) return child;
+    if (folder == null ||
+        !folder.platform.isWeb ||
+        (!inFolderMode && _token != null)) {
+      return child;
+    }
     return Column(
       children: [
+        if (_folderPending && _hasFolderSession)
+          LocalFolderSessionBanner(
+            controller: folder,
+            onUseBrowserLocal: disconnectFolder,
+            onOpened: () => _startFolderSession(restore: true),
+          ),
         Material(child: LocalFolderChangeBanner(controller: folder)),
         Expanded(child: child),
       ],
@@ -529,15 +409,19 @@ extension _AppShellLocalFolderX on _AppShellState {
   /// cloud session that took precedence it repeats the 2.10 rule 2 line.
   Widget? _folderStatusCard() {
     final folder = _folder;
-    if (folder == null || (!inFolderMode && !folder.cloudSessionWins)) {
+    if (folder == null ||
+        (!inFolderMode &&
+            !folder.cloudSessionWins &&
+            (folder.connectedElsewhere == null || _token == null))) {
       return null;
     }
     return LocalFolderStatusCard(
       controller: folder,
       onDisconnect: inFolderMode ? disconnectFolder : null,
+      movedItemsMessage: _folderSession.movedItemsMessage,
       cloudApiBaseUrl:
           _localSettings['api_base_url']?.toString() ?? _defaultApiBaseUrl(),
-      cloudUser: folder.cloudSessionWins ? _cloudUserLabel : null,
+      cloudUser: _token != null && !inFolderMode ? _cloudUserLabel : null,
     );
   }
 
@@ -553,27 +437,20 @@ extension _AppShellLocalFolderX on _AppShellState {
       "the folder '${_folder?.folderName ?? ''}', which has no cloud copy; "
       'disconnect the folder and sign in to pull cloud notes.';
 
-  /// `clearAppSpecificSessionFields`: a cloud logout clears the planner
-  /// events as before; a Disconnect (still in folder mode while the
-  /// session is cleared, 2.10 rule 4) drops every folder row from memory
-  /// and puts this browser's own cached rows back, so the signed-out
-  /// reload that follows cannot write a folder row to `local_cache` (2.7,
-  /// 202-N9), as the planner's `_clearPlannerSessionFields` does.
   void _clearFolderSessionFields() {
-    _plannerEvents = const [];
-    if (!inFolderMode) return;
-    List<Map<String, dynamic>> cached(String key) =>
-        (_localCache[key] as List<dynamic>? ?? const [])
-            .map((item) => Map<String, dynamic>.from(item as Map))
-            .toList(growable: false);
-    _frontPage = Map<String, dynamic>.from(
-        _localCache['front_page'] as Map? ?? const {});
-    _courses = cached('courses').map(decorateRemoteCourse).toList();
-    _activity = cached('activity');
-    _activityWeek = null;
-    _calendarFeeds = const [];
+    _pendingPost = '';
+    _folderSession.movedItemsMessage = null;
+    _loadGeneration++;
+    _courseGeneration++;
+    _frontPage = null;
+    _courses = const [];
     _courseNotes = const [];
-    _learnerNotes = const [];
+    _courseOpen = false;
+    _courseNotesLoading = false;
+    _courseNotesLoadingMore = false;
+    _courseNotesHasMore = false;
+    _discover.clear();
+    _mine.clear();
     _selectedNote = null;
     _selectedCourse = null;
   }

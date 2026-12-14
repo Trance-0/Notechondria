@@ -41,7 +41,11 @@ extension _AppShellAppleJournalImportX on _AppShellState {
       );
       final file = await openFile(
         acceptedTypeGroups: const [
-          XTypeGroup(label: 'Apple Journal export ZIP', extensions: ['zip']),
+          XTypeGroup(
+            label: 'Apple Journal export ZIP',
+            extensions: ['zip'],
+            uniformTypeIdentifiers: ['public.zip-archive'],
+          ),
         ],
       );
       if (file == null) {

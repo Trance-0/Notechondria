@@ -47,12 +47,12 @@ extension _AppShellBootstrapX on _AppShellState {
               level: DebugLogLevel.info,
               message: 'Local state loaded: Portal.Startup/local_state '
                   '\u2014 ${_localDrafts.length} local draft(s), '
-                  '${_localCourses.length} local course(s), '
-                  '${_localEvents.length} local event(s).',
+                  '${_localCourses.length} local course(s).',
             ),
           );
           // Folder mode (local folder 2.9): opens the folder and starts
           // the folder session; makes no network request.
+          final priorLoad = _loadGeneration;
           await _runLocalFolderStep();
           _logStartupConfig();
           await _runStartupHandshake();
@@ -73,17 +73,21 @@ extension _AppShellBootstrapX on _AppShellState {
           final name = _folder?.folderName ?? '';
           await startupStep<void>(
             'Portal.Startup/initial_data',
-            _loadInitialData,
+            // Successful auth or folder startup has already loaded data.
+            () async {
+              if (_loadGeneration == priorLoad) await _loadInitialData();
+            },
             status: _splashStatus,
             label: inFolderMode
                 ? "Reading folder '$name'"
                 : 'Loading public notes data',
-            failureConsequence:
-                inFolderMode ? 'Folder data not loaded' : 'Cloud data not loaded',
+            failureConsequence: inFolderMode
+                ? 'Folder data not loaded'
+                : 'Cloud data not loaded',
             outcome: (_) => _initialDataOutcome('Portal.Startup/initial_data'),
           );
           if (freshSignIn) {
-            await _applyKeepOfflineChoice();
+            await runOutsideStartupBudget(_applyKeepOfflineChoice);
           }
           await _openInitialCourseDeepLink();
         },
@@ -92,6 +96,8 @@ extension _AppShellBootstrapX on _AppShellState {
       unawaited(_verifyFolderAfterStartup());
     } catch (error, stack) {
       _handleBootstrapFailure(error, stack);
+    } finally {
+      if (!_readerReady.isCompleted) _readerReady.complete();
     }
   }
 
@@ -267,9 +273,9 @@ extension _AppShellBootstrapX on _AppShellState {
   /// A startup step threw (e.g. a corrupt local cache): show the
   /// [StartupFailureView] instead of a half-initialized shell.
   void _handleBootstrapFailure(Object error, StackTrace stack) {
-    final cause = error.toString().replaceFirst('Exception: ', '');
+    final cause = describeRequestFailure(error);
     debugPrint('Notechondria Portal cannot finish starting: '
-        'Portal.Startup/bootstrap \u2014 $cause\n$stack');
+        'Portal.Startup/bootstrap \u2014 $cause\n${redactLogText(stack.toString())}');
     _completeStartupHandshake(null);
     _startupFailure = cause;
     _isLoading = false;
@@ -369,29 +375,31 @@ extension _AppShellBootstrapX on _AppShellState {
   /// Returns what happened, for the `Portal.Startup/session_restore` log
   /// record (0.1.199). It never contains the token or the profile.
   Future<String> _restoreSession() async {
+    _sessionRestoreError = null;
     final session = await _LocalAppStore.loadSession();
     if (session == null) return 'no saved session';
     final token = session['token']?.toString() ?? '';
     if (token.isEmpty) return 'no saved session';
+    final Map<String, dynamic> check;
     try {
-      final check = await widget.client.checkSession(token);
-      if (check['authenticated'] == true) {
-        await applyAuthPayload(check);
-        return 'saved session validated';
-      }
-    } on BackendStartupTimeout catch (error) {
-      log(
-        level: DebugLogLevel.warning,
-        source: 'Portal.Auth/restore',
-        message: 'Saved session not restored yet \u2014 $error '
-            'The session stays saved; Retry restores it.',
-      );
-      return 'saved session kept: ${describeRequestFailure(error)}';
+      check = await widget.client.checkSession(token);
     } catch (error) {
-      // Token invalid or network down — clear (unchanged behavior), but
-      // keep the cause for the startup log.
+      if (!isSessionRejected(error)) {
+        _sessionRestoreError = describeRequestFailure(error);
+        log(
+          level: DebugLogLevel.warning,
+          source: 'Portal.Auth/restore',
+          message: 'Saved session not restored yet: Portal.Auth/restore — '
+              '${describeRequestFailure(error)}. Retry to reconnect.',
+        );
+        return 'saved session kept: ${describeRequestFailure(error)}';
+      }
       await _LocalAppStore.clearSession();
       return 'saved session cleared: ${describeRequestFailure(error)}';
+    }
+    if (check['authenticated'] == true) {
+      await applyAuthPayload({...check, 'token': check['token'] ?? token});
+      return 'saved session validated';
     }
     await _LocalAppStore.clearSession();
     return 'saved session cleared: backend reported it is not authenticated';

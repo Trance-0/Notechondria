@@ -25,6 +25,7 @@ extension _AppShellDraftSyncX on _AppShellState {
     final metadata = {
       ..._decodeNoteMetadata(note['metadata_json']?.toString() ?? '{}'),
       'pulled_from_cloud_note_id': note['id'],
+      'course_id': note['course_id'] ?? note['course']?['id'],
       'pulled_from_account': sourceAccount,
       'is_cloud_copy': true,
       'source_note_last_edit': note['last_edit']?.toString(),
@@ -42,6 +43,7 @@ extension _AppShellDraftSyncX on _AppShellState {
           existingDraft?['editor_mode']?.toString() ??
           'P',
       metadataJson: jsonEncode(metadata),
+      customMeta: note['custom_meta']?.toString() ?? '',
       author: note['author'] is Map
           ? Map<String, dynamic>.from(note['author'] as Map)
           : null,
@@ -56,6 +58,7 @@ extension _AppShellDraftSyncX on _AppShellState {
     return showDialog<String>(
       context: context,
       builder: (context) => AlertDialog(
+        scrollable: true,
         title: const Text('Resolve note conflict'),
         content: SizedBox(
           width: (MediaQuery.of(context).size.width - 80).clamp(280.0, 640.0),
@@ -94,11 +97,12 @@ extension _AppShellDraftSyncX on _AppShellState {
   Future<ActionFeedback> _pullCloudNotesToLocal() async {
     final token = _token;
     if (token == null || token.isEmpty) {
-      return const ActionFeedback(
-          message: 'Cloud notes not pulled: '
-              'Editor.Sync.Notes/pull \u2014 '
-              'no cloud session; sign in first.',
-          isError: true);
+      return ActionFeedback(
+        message: 'Cloud notes not pulled: '
+            'Editor.Sync.Notes/pull \u2014 '
+            '$_sessionHint',
+        isError: true,
+      );
     }
     try {
       final pulledDrafts = List<Map<String, dynamic>>.from(_localDrafts);
@@ -127,8 +131,21 @@ extension _AppShellDraftSyncX on _AppShellState {
                 noteId;
           });
           if (pulledIndex >= 0) {
-            pulledDrafts[pulledIndex] = _buildPulledLocalDraft(detail,
-                existingDraft: pulledDrafts[pulledIndex]);
+            final local = pulledDrafts[pulledIndex];
+            if (local['content'] != detail['content']) {
+              final decision = await _showPullConflictDialog(
+                localDraft: local,
+                remoteNote: detail,
+              );
+              if (decision != 'cloud') {
+                skipped++;
+                continue;
+              }
+            }
+            pulledDrafts[pulledIndex] = _buildPulledLocalDraft(
+              detail,
+              existingDraft: pulledDrafts[pulledIndex],
+            );
             updated += 1;
             continue;
           }
@@ -208,105 +225,97 @@ extension _AppShellDraftSyncX on _AppShellState {
       throw Exception(
         'Local draft not synced: '
         'Editor.Sync.Notes/push \u2014 '
-        'no cloud session; sign in first.',
+        '$_sessionHint',
       );
     }
-    var metadata =
-        _decodeNoteMetadata(draft['metadata_json']?.toString() ?? '{}');
-    final assignedCourseId = (metadata['course_id'] as num?)?.toInt();
-    if (assignedCourseId != null && assignedCourseId < 0) {
-      Map<String, dynamic>? localCourse;
-      for (final item in _localCourses) {
-        if ((item['id'] as num?)?.toInt() == assignedCourseId) {
-          localCourse = item;
-          break;
-        }
-      }
-      if (localCourse != null) {
-        final syncedCourse = await _syncLocalCourse(localCourse);
-        metadata = {...metadata, 'course_id': syncedCourse['id']};
-        draft = _remapDraftCourseId(
-            draft, assignedCourseId, syncedCourse['id'] as int);
-      }
+    if (inFolderMode && !canMoveBrowserDataToFolder) {
+      throw Exception('Browser data belongs to a different account.');
     }
-    final pulledFromNoteId =
-        (metadata['pulled_from_cloud_note_id'] as num?)?.toInt();
-    final pulledFromAccount =
+    final metadata = _decodeNoteMetadata(
+      draft['metadata_json']?.toString() ?? '{}',
+    );
+    var courseId = _draftCourseId(draft);
+    if (courseId != null && courseId < 0) {
+      final matches = _localCourses.where((c) => c['id'] == courseId);
+      if (matches.isEmpty) {
+        courseId = null;
+      } else {
+        final created = await _syncLocalCourse(matches.first);
+        draft = _remapDraftCourseId(draft, courseId, created['id'] as int);
+        courseId = created['id'] as int;
+      }
+    } else if (inFolderMode &&
+        metadata['draft_folder_id'] != _folder?.record?.folderId) {
+      // A cloud course id can name an unrelated category in this folder.
+      courseId = null;
+    }
+    metadata['course_id'] = courseId;
+    final pulledId = metadata['pulled_from_cloud_note_id'];
+    final account =
         metadata['pulled_from_account']?.toString().trim().toLowerCase() ?? '';
-    final currentAccount =
-        (_profile?['username']?.toString().trim().isNotEmpty == true
-                ? _profile!['username'].toString().trim()
-                : _profile?['email']?.toString().trim() ?? '')
-            .toLowerCase();
-    if (pulledFromNoteId != null &&
-        pulledFromNoteId > 0 &&
-        pulledFromAccount.isNotEmpty &&
-        pulledFromAccount == currentAccount) {
-      final updated = await widget.client.updateNote(token, pulledFromNoteId, {
-        'title': draft['title'],
-        'description': draft['description'] ?? '',
-        'content': draft['content'] ?? '',
-        'editor_mode': _normalizeEditorMode(draft['editor_mode']),
-        'course_id': metadata['course_id'],
-        'metadata_json': jsonEncode(metadata),
-        'is_public': false,
-      });
-      _localDrafts = _localDrafts
-          .map((item) => item['id'] == draft['id']
-              ? {
-                  ...draft,
-                  'last_edit': updated['last_edit'] ?? draft['last_edit'],
-                  'metadata_json': jsonEncode({
-                    ...metadata,
-                    'source_note_last_edit': updated['last_edit'],
-                  }),
-                }
-              : item)
-          .toList(growable: false);
-      _localStats = {
-        ..._localStats,
-        'local_drafts_synced':
-            ((_localStats['local_drafts_synced'] as num?)?.toInt() ?? 0) + 1,
-        'last_sync_at': DateTime.now().toUtc().toIso8601String(),
-      };
-      await persistLocalDrafts();
-      await persistLocalStats();
-      await _loadLearnerNotes(reset: true, query: _learnerSearchQuery);
-      if (mounted) refreshState();
-      log(
-        level: DebugLogLevel.info,
-        source: 'Editor.Sync.Notes/push',
-        message: "Local cloud-copy draft synced: "
-            "Editor.Sync.Notes/push \u2014 "
-            "'${draft['title']}' upstream note updated in place.",
-      );
-      return _promoteQueuedAttachments(updated, metadata);
+    final current = currentUsername?.trim().isNotEmpty == true
+        ? currentUsername!.trim()
+        : _profile?['email']?.toString().trim() ?? '';
+    final updateCopy = !inFolderMode &&
+        pulledId is int &&
+        pulledId > 0 &&
+        account.isNotEmpty &&
+        account == current.toLowerCase();
+    if (inFolderMode) {
+      for (final key in [
+        'pulled_from_cloud_note_id',
+        'pulled_from_account',
+        'is_cloud_copy',
+        'source_note_last_edit',
+        'offline_source_note_id',
+      ]) {
+        metadata.remove(key);
+      }
     }
-    final syncCourseId = (metadata['course_id'] as num?)?.toInt();
-    final syncClientDraftId = draft['client_draft_id']?.toString();
-    final created = await widget.client.createNote(token, <String, dynamic>{
+    metadata.remove('draft_folder_id');
+    final payload = <String, dynamic>{
       'title': draft['title'] ?? 'Untitled note',
       'description': draft['description'] ?? '',
       'content': draft['content'] ?? '',
       'editor_mode': _normalizeEditorMode(draft['editor_mode']),
-      if (syncCourseId != null && syncCourseId > 0) 'course_id': syncCourseId,
+      'course_id': courseId,
       'metadata_json': jsonEncode(metadata),
-      if (syncClientDraftId != null && syncClientDraftId.isNotEmpty)
-        'client_draft_id': syncClientDraftId,
-      'is_public': false,
-    });
-    _localDrafts = _localDrafts
-        .where((item) => item['id'] != draft['id'])
-        .toList(growable: false);
-    // Stash the just-synced draft in the local recycle bin so the
-    // user can restore if the cloud copy turns out wrong later.
-    // Auto-pruned after 30 days. See _moveDraftToLocalTrash /
-    // _LocalAppStore._pruneTrashed.
-    await _moveDraftToLocalTrash(
-      draft,
-      serverNoteId: (created['id'] as num?)?.toInt(),
-      serverNoteUuid: created['uuid']?.toString(),
-    );
+      'custom_meta': draft['custom_meta'] ?? '',
+      if (!updateCopy && draft['client_draft_id'] != null)
+        'client_draft_id': draft['client_draft_id'],
+      if (!updateCopy) 'is_public': false,
+    };
+    // A cloud copy may update its original, but never a same-numbered file
+    // in a folder. Keep the source until all uploads and the PATCH succeed.
+    final saved = updateCopy
+        ? await widget.client.updateNote(token, pulledId, payload)
+        : await widget.client.createNote(token, payload);
+    final synced = await _promoteQueuedAttachments({
+      ...payload,
+      ...saved,
+    }, metadata);
+    final local = {
+      ...draft,
+      'content': synced['content'],
+      'metadata_json': jsonEncode({
+        ...metadata,
+        if (updateCopy) 'source_note_last_edit': synced['last_edit'],
+      }),
+    }..remove('last_sync_error');
+    if (updateCopy) {
+      _localDrafts = [
+        for (final item in _localDrafts)
+          if (item['id'] == draft['id']) local else item,
+      ];
+    } else {
+      await _moveDraftToLocalTrash(
+        local,
+        serverNoteId: synced['id'] as int?,
+        serverNoteUuid: synced['uuid']?.toString(),
+      );
+      _localDrafts =
+          _localDrafts.where((item) => item['id'] != draft['id']).toList();
+    }
     _localStats = {
       ..._localStats,
       'local_drafts_synced':
@@ -315,15 +324,14 @@ extension _AppShellDraftSyncX on _AppShellState {
     };
     await persistLocalDrafts();
     await persistLocalStats();
-    await _loadLearnerNotes(reset: true, query: _learnerSearchQuery);
+    await knowledgeLibrary.replaceNote(draft, updateCopy ? local : synced);
     if (mounted) refreshState();
     log(
       level: DebugLogLevel.info,
       source: 'Editor.Sync.Notes/push',
-      message: "Local draft synced: Editor.Sync.Notes/push \u2014 "
-          "'${draft['title']}' created on server; local draft moved to "
-          "client-side recycle bin (restore from Settings).",
+      message:
+          'Local draft synced: Editor.Sync.Notes/push — saved to $_destination.',
     );
-    return _promoteQueuedAttachments(created, metadata);
+    return synced;
   }
 }

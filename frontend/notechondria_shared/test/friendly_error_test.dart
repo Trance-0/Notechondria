@@ -32,14 +32,14 @@ void main() {
 
   test('socket / connection errors -> network message', () {
     expect(friendlyError(en, 'SocketException: Connection refused'),
-        en.errorNetwork('Backend.HTTP/request'));
+        en.errorNetwork('Shared.HTTP/request'));
     expect(friendlyError(en, 'Exception: Connection reset by peer'),
-        en.errorNetwork('Backend.HTTP/request'));
+        en.errorNetwork('Shared.HTTP/request'));
   });
 
   test('timeouts -> timeout message', () {
     expect(friendlyError(en, 'TimeoutException after 0:00:08'),
-        en.errorTimeout('Backend.HTTP/request'));
+        en.errorTimeout('Shared.HTTP/request'));
   });
 
   test('startup timeout -> backend-unavailable message with its bound', () {
@@ -64,7 +64,7 @@ void main() {
 
   test('5xx -> server message', () {
     expect(friendlyError(en, 'backend HTTP 503: service unavailable'),
-        en.errorServer('Backend.HTTP/request'));
+        en.errorServer('Shared.HTTP/request'));
   });
 
   test('already-human backend message passes through unchanged', () {
@@ -75,7 +75,7 @@ void main() {
   });
 
   test('empty error -> network message (best guess)', () {
-    expect(friendlyError(en, ''), en.errorNetwork('Backend.HTTP/request'));
-    expect(friendlyError(en, null), en.errorNetwork('Backend.HTTP/request'));
+    expect(friendlyError(en, ''), en.errorNetwork('Shared.HTTP/request'));
+    expect(friendlyError(en, null), en.errorNetwork('Shared.HTTP/request'));
   });
 }

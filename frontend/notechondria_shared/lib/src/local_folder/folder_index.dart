@@ -67,8 +67,11 @@ IndexedKind indexedKindOf(String path) {
     return parent == kNotesDir ? IndexedKind.note : IndexedKind.trashNote;
   }
   if (isSidecarPath(path)) return IndexedKind.sidecar;
-  if (parent == kCoursesDir && name.endsWith('.json')) return IndexedKind.course;
-  if (parent == kPlannerDir && name.endsWith('.json') && name != 'heatmap.json') {
+  if (parent == kCoursesDir && name.endsWith('.json'))
+    return IndexedKind.course;
+  if (parent == kPlannerDir &&
+      name.endsWith('.json') &&
+      name != 'heatmap.json') {
     return IndexedKind.records;
   }
   if (path.startsWith('$kHistoryDir/') && name == 'index.json') {
@@ -319,6 +322,27 @@ class IndexChangeLog {
   void add(Map<String, IndexedFile?> changes, Iterable<String> removedDirs) =>
       _entries.add((Map.of(changes), List.of(removedDirs)));
 
+  /// A scan can see a newer write or fix an identity after an entry was
+  /// logged. The disk, not log order, decides the final value.
+  Set<String> paths(Map<String, IndexedFile> files) => {
+        for (final (changes, dirs) in _entries) ...[
+          ...changes.keys,
+          for (final dir in dirs)
+            ...files.keys.where((path) => path.startsWith('$dir/')),
+        ],
+      };
+
+  /// Reconcile this tab's edits with the disk under the lock. A delayed
+  /// flush can race a newer save, renumbering or purge from another tab.
+  Future<Map<String, IndexedFile?>> resolve(
+      FolderFs folder, Map<String, IndexedFile> files,
+      {FolderIndex? current}) async {
+    final touched = paths(files).toList();
+    final entries = await readInBatches(touched,
+        (String path) => readIndexEntry(folder, path, current?.files[path]));
+    return Map.fromIterables(touched, entries);
+  }
+
   /// Applies the entries from [from] on, in order, to [files].
   void applyTo(Map<String, IndexedFile> files, {int from = 0}) {
     for (final (changes, dirs) in _entries.skip(from)) {
@@ -334,6 +358,19 @@ bool sameSidecarFields(IndexedFile a, IndexedFile b) =>
     a.uuid == b.uuid &&
     a.summary.length == b.summary.length &&
     a.summary.entries.every((e) => b.summary[e.key] == e.value);
+
+/// Compare a single entry with disk. Use [previous] only for a file
+/// whose metadata can safely be trusted. Explicit invalidations omit it.
+Future<IndexedFile?> readIndexEntry(FolderFs fs, String path,
+    [IndexedFile? previous]) async {
+  final stat = await fs.stat(path);
+  if (stat == null) return null;
+  if (previous != null && stat.sameAs(previous.size, previous.lastModified)) {
+    return previous;
+  }
+  final text = indexReadsContent(path) ? await readTextOrNull(fs, path) : null;
+  return indexFile(path, stat, text);
+}
 
 Future<FolderIndex?> readFolderIndex(FolderFs fs,
     {required String folderId}) async {
@@ -418,7 +455,13 @@ IndexedFile indexNoteBody(String path, FolderStat stat, DecodedNote note) {
 /// The index entry of a `.meta.json` sidecar; [sidecar] is null when the
 /// text is not a JSON object.
 IndexedFile indexSidecar(String path, FolderStat stat, NoteSidecar? sidecar) {
+  final metadata = sidecar?.metadataJson;
+  final decoded = metadata is String ? decodeJsonObject(metadata) : metadata;
+  final custom = sidecar?.customMeta;
+  final meta = custom is String ? decodeJsonObject(custom) : custom;
+  final tags = meta is Map ? meta['tags'] : null;
   final fields = <String, String?>{
+    if (decoded is Map && decoded['format'] == 'post') 'format': 'post',
     'description': sidecar?.description,
     'name': jsonString(sidecar?.extra['name']),
     'note_type': jsonString(sidecar?.noteType),
@@ -435,6 +478,8 @@ IndexedFile indexSidecar(String path, FolderStat stat, NoteSidecar? sidecar) {
     uuid: sidecar?.uuid,
     id: sidecar?.id,
     summary: {
+      if (tags is String) 'tags': tags,
+      if (tags is List) 'tags': tags.whereType<String>().toList(),
       for (final e in fields.entries)
         if (e.value != null) e.key: e.value,
     },

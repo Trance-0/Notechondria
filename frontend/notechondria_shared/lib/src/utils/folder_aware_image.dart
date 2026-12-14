@@ -5,36 +5,19 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
 import '../local_folder/folder_fs.dart';
-import '../local_folder/folder_layout.dart' show kAssetsDir;
 import '../local_folder/local_folder_controller.dart';
-import '../local_folder/note_codec.dart' show kFolderUrlPrefix;
+import '../local_folder/note_codec.dart' show folderUrlPath;
 
 // Folder-aware media (design storage_rules 3.6, design-review-3 T4).
 // `nc-folder:` URLs name files under the connected folder's `assets/`;
 // every other URL loads from the network as before.
 
-/// Whether [url] is a folder URL (`nc-folder:///assets/...`).
-bool isFolderUrl(String url) => url.trim().startsWith('nc-folder:');
+/// Recognize the scheme even for a malformed path. An invalid folder
+/// link should show the image placeholder and never reach NetworkImage.
+bool isFolderUrl(String url) =>
+    url.trimLeft().toLowerCase().startsWith('nc-folder:');
 
-/// Folder-relative path of an `nc-folder:` URL, or null when [url] is not a
-/// folder URL, carries an invalid path, or points outside `assets/`. A query
-/// or fragment (`?v=...`, used to bust the image cache) is dropped.
-String? folderPathForUrl(String url) {
-  var text = url.trim();
-  if (!text.startsWith(kFolderUrlPrefix)) return null;
-  text = text.substring(kFolderUrlPrefix.length);
-  final cut = text.indexOf(RegExp(r'[?#]'));
-  if (cut >= 0) text = text.substring(0, cut);
-  final String path;
-  try {
-    path = Uri.decodeComponent(text);
-    splitFolderPath(path, operation: 'read');
-  } on Object {
-    return null;
-  }
-  if (!path.startsWith('$kAssetsDir/')) return null;
-  return path;
-}
+String? folderPathForUrl(String url) => folderUrlPath(url);
 
 /// Thrown when a folder image cannot be read.
 class FolderImageException implements Exception {
@@ -53,9 +36,8 @@ Future<Uint8List> readFolderUrlBytes(
     String url, LocalFolderController? folder) async {
   final path = folderPathForUrl(url);
   if (path == null) {
-    throw FolderImageException(
-        "Image not shown: Shared.LocalFolder/read — '$url' is not a "
-        'folder file under assets/.');
+    throw const FolderImageException(
+        'Image not shown: Shared.LocalFolder/read — invalid asset path.');
   }
   final fs = folder?.folder;
   if (fs == null) {
@@ -245,7 +227,6 @@ class _FolderSvgState extends State<_FolderSvg> {
       builder: (context, snapshot) {
         final bytes = snapshot.data;
         if (snapshot.hasError) {
-          debugPrint('${snapshot.error}');
           return _placeholder(context);
         }
         if (bytes == null || bytes.isEmpty) return _placeholder(context);

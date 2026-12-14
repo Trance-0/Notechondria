@@ -46,45 +46,47 @@ class LoadErrorBanner extends StatelessWidget {
     // paraphrased it, so a pasted report still names the root cause.
     final copyText =
         raw.isEmpty || raw == friendly ? friendly : '$friendly\n$raw';
+    final detail = Row(
+      children: [
+        Icon(Icons.cloud_off_outlined, color: colorScheme.onErrorContainer),
+        const SizedBox(width: 12),
+        Expanded(
+          child: SelectableMessageText(friendly,
+              style: TextStyle(color: colorScheme.onErrorContainer)),
+        ),
+      ],
+    );
+    final actions = [
+      CopyMessageButton(message: copyText, color: colorScheme.onErrorContainer),
+      if (onWorkOffline != null)
+        TextButton(
+            onPressed: onWorkOffline, child: Text(l10n.errorWorkOffline)),
+      TextButton(onPressed: onRetry, child: Text(l10n.commonRetry)),
+      IconButton(
+          onPressed: onDismiss,
+          icon: const Icon(Icons.close),
+          tooltip: l10n.commonDismiss),
+    ];
     return Material(
       color: colorScheme.errorContainer,
       child: Semantics(
         liveRegion: true,
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-          child: Row(
-            children: [
-              Icon(
-                Icons.cloud_off_outlined,
-                color: colorScheme.onErrorContainer,
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: SelectableMessageText(
-                  friendly,
-                  style: TextStyle(color: colorScheme.onErrorContainer),
-                ),
-              ),
-              CopyMessageButton(
-                message: copyText,
-                color: colorScheme.onErrorContainer,
-              ),
-              if (onWorkOffline != null)
-                TextButton(
-                  onPressed: onWorkOffline,
-                  child: Text(l10n.errorWorkOffline),
-                ),
-              TextButton(
-                onPressed: onRetry,
-                child: Text(l10n.commonRetry),
-              ),
-              IconButton(
-                onPressed: onDismiss,
-                icon: const Icon(Icons.close),
-                tooltip: l10n.commonDismiss,
-              ),
-            ],
-          ),
+          child: LayoutBuilder(builder: (context, constraints) {
+            if (constraints.maxWidth < 560 ||
+                MediaQuery.textScalerOf(context).scale(14) > 18) {
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  detail,
+                  Wrap(alignment: WrapAlignment.end, children: actions),
+                ],
+              );
+            }
+            return Row(children: [Expanded(child: detail), ...actions]);
+          }),
         ),
       ),
     );

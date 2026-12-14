@@ -72,6 +72,7 @@ class _OnboardingTourDialogState extends State<_OnboardingTourDialog> {
     final l10n = AppLocalizations.of(context);
     final isLast = _index == widget.steps.length - 1;
     return Dialog(
+      insetPadding: const EdgeInsets.all(16),
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 460),
         child: Padding(
@@ -95,41 +96,49 @@ class _OnboardingTourDialogState extends State<_OnboardingTourDialog> {
                   ),
                 ],
               ),
-              SizedBox(
-                height: 240,
-                child: PageView.builder(
-                  controller: _controller,
-                  onPageChanged: (i) => setState(() => _index = i),
-                  itemCount: widget.steps.length,
-                  itemBuilder: (context, i) {
-                    final step = widget.steps[i];
-                    return Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Icon(step.icon,
-                            size: 56, color: theme.colorScheme.primary),
-                        const SizedBox(height: 18),
-                        Text(
-                          step.title,
-                          textAlign: TextAlign.center,
-                          style: theme.textTheme.titleLarge
-                              ?.copyWith(fontWeight: FontWeight.w600),
-                        ),
-                        const SizedBox(height: 10),
-                        Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 8),
-                          child: Text(
-                            step.body,
-                            textAlign: TextAlign.center,
-                            style: theme.textTheme.bodyMedium?.copyWith(
-                              color: theme.colorScheme.onSurface
-                                  .withValues(alpha: 0.75),
-                            ),
+              Flexible(
+                child: SizedBox(
+                  height: 280,
+                  child: PageView.builder(
+                    controller: _controller,
+                    onPageChanged: (i) => setState(() => _index = i),
+                    itemCount: widget.steps.length,
+                    itemBuilder: (context, i) {
+                      final step = widget.steps[i];
+                      return Center(
+                        child: SingleChildScrollView(
+                          primary: false,
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(step.icon,
+                                  size: 56, color: theme.colorScheme.primary),
+                              const SizedBox(height: 18),
+                              Text(
+                                step.title,
+                                textAlign: TextAlign.center,
+                                style: theme.textTheme.titleLarge
+                                    ?.copyWith(fontWeight: FontWeight.w600),
+                              ),
+                              const SizedBox(height: 10),
+                              Padding(
+                                padding:
+                                    const EdgeInsets.symmetric(horizontal: 8),
+                                child: Text(
+                                  step.body,
+                                  textAlign: TextAlign.center,
+                                  style: theme.textTheme.bodyMedium?.copyWith(
+                                    color: theme.colorScheme.onSurface
+                                        .withValues(alpha: 0.75),
+                                  ),
+                                ),
+                              ),
+                            ],
                           ),
                         ),
-                      ],
-                    );
-                  },
+                      );
+                    },
+                  ),
                 ),
               ),
               const SizedBox(height: 8),
@@ -153,13 +162,13 @@ class _OnboardingTourDialogState extends State<_OnboardingTourDialog> {
                 ],
               ),
               const SizedBox(height: 12),
-              Row(
+              OverflowBar(
+                alignment: MainAxisAlignment.spaceBetween,
                 children: [
                   TextButton(
                     onPressed: _index == 0 ? null : () => _go(_index - 1),
                     child: Text(l10n.commonBack),
                   ),
-                  const Spacer(),
                   FilledButton(
                     onPressed: () {
                       if (isLast) {

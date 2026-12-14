@@ -279,9 +279,9 @@ extension _AppShellBootstrapX on _AppShellState {
   /// A startup step threw (e.g. a corrupt local cache): show the
   /// [StartupFailureView] instead of a half-initialized shell.
   void _handleBootstrapFailure(Object error, StackTrace stack) {
-    final cause = error.toString().replaceFirst('Exception: ', '');
+    final cause = describeRequestFailure(error);
     debugPrint('Notechondria Editor cannot finish starting: '
-        'Editor.Startup/bootstrap \u2014 $cause\n$stack');
+        'Editor.Startup/bootstrap \u2014 $cause\n${redactLogText(stack.toString())}');
     _completeStartupHandshake(null);
     _startupFailure = cause;
     _isLoading = false;

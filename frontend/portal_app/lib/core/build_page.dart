@@ -7,113 +7,46 @@ extension _AppShellBuildPageX on _AppShellState {
   Widget _buildPage() {
     switch (_selectedIndex) {
       case 0:
-        return _FrontPage(
-          frontPage: _frontPage ?? const {},
-          profile: _profile,
-          apiBaseUrl: _localSettings['api_base_url']?.toString() ??
-              _httpClient?.baseUrl,
-          onOpenNote: _openNoteViewer,
-          onOpenCourse: _selectCourse,
-        );
+        return _buildFeed(_discover);
       case 1:
-        return _LearnerPage(
-          notes: _learnerNotes,
-          localDrafts: _localDrafts,
-          courses: (_token == null || _token!.isEmpty)
-              ? [..._localCourses]
-              : [..._localCourses, ..._courses],
-          selectedNote: _selectedNote,
-          editorMode: _settings?['editor_mode']?.toString() ?? 'P',
-          hasMoreNotes: _hasMoreLearnerNotes,
-          isLoadingMore: _isLoadingMoreNotes,
-          searchQuery: _learnerSearchQuery,
-          isAuthenticated: _token != null && _token!.isNotEmpty,
-          feedScope: _learnerScope,
-          feedSort: _learnerSort,
-          feedWindow: _learnerWindow,
-          onChangeFeedFilters: ({scope, sort, window}) =>
-              _setLearnerFilters(scope: scope, sort: sort, window: window),
-          apiBaseUrl: _localSettings['api_base_url']?.toString() ??
-              _httpClient?.baseUrl,
-          onSearchChanged: (value) =>
-              _loadLearnerNotes(reset: true, query: value),
-          onLoadMore: () => _loadLearnerNotes(),
-          onOpenNote: _selectNote,
-          onFetchNoteDetail: _fetchNoteDetail,
-          onCreateNote: _createNote,
-          onImportMarkdown: _importMarkdownNote,
-          onExportNote: _exportNote,
-          onSaveNote: _saveNote,
-          onGetNoteHistory: _getNoteHistory,
-          onSnapshotNote: _snapshotNote,
-          onRestoreNoteVersion: _restoreNoteVersion,
-          onStartNoteSession: _startNoteSession,
-          onFinishNoteSession: _finishNoteSession,
-          onDeleteNote: _deleteNoteToRecycleBin,
-          onSyncLocalDraft: _syncLocalDraft,
-          onSyncAllLocalDrafts: _syncAllLocalDrafts,
-          onLogEvent: appendUiLog,
-          onUploadCover: _token != null
-              ? (noteId, file) =>
-                  widget.client.uploadNoteCoverImage(_token!, noteId, file)
-              : null,
-          onDeleteCover: _token != null
-              ? (noteId) => widget.client.deleteNoteCoverImage(_token!, noteId)
-              : null,
-          offlineMode: !inFolderMode && _localSettings['offline_mode'] == true,
-          onLoadPublicNotes: () => _loadLearnerNotes(),
-        );
+        return _buildFeed(_mine);
       case 2:
         return _CoursePage(
           courses: _courses,
-          localCourses: _localCourses,
+          localCourses: _showDeviceContent ? _localCourses : const [],
           selectedCourse: _selectedCourse,
-          notes: _courseNotes,
+          notes: isLocalCourse(_selectedCourse) && _showDeviceContent
+              ? _localNotesForCourse(_selectedCourse!)
+              : _courseNotes,
           notesLoading: _courseNotesLoading,
           notesHasMore: _courseNotesHasMore,
           notesLoadingMore: _courseNotesLoadingMore,
           onLoadMoreNotes: _loadMoreCourseNotes,
-          localNotes: _localDrafts,
+          localNotes: _showDeviceContent ? _localDrafts : const [],
+          onCreateNote: (section) => _composeNote(
+              courseId: _selectedCourse?['id'] as int?, section: section),
+          noteActions: _noteMenu,
           isAuthenticated: _token != null && _token!.isNotEmpty,
-          canCreateLocalCourses: true,
           apiBaseUrl: _localSettings['api_base_url']?.toString() ??
               _httpClient?.baseUrl,
           onCourseChanged: _selectCourse,
-          onCreateLocalCourse: _createLocalCourse,
+          onCreateCourse: _createCourse,
           onSyncLocalData: _syncAllLocalData,
           onSubscribe: _subscribeToCourse,
           onUnsubscribe: _unsubscribeFromCourse,
-          onFetchNoteDetail: _fetchNoteDetail,
           onOpenRoutedNote: _openNoteViewer,
+          courseOpen: _courseOpen,
+          onCloseCourse: () {
+            _courseOpen = false;
+            _syncTabUrl();
+            refreshState();
+          },
+          library: knowledgeLibrary,
+          folder: _folder,
+          inFolderMode: inFolderMode,
           initialModuleKey: widget.initialModuleKey,
           onEditCourse: _updateCourseMeta,
-          onTransferCourse: _transferCourseOwnership,
-          onImportCourseFromGit: _importCourseFromGit,
-        );
-      case 3:
-        return _ActivityPage(
-          activityWeek: _activityWeek,
-          isAuthenticated: _token != null && _token!.isNotEmpty,
-          plannerEvents: [..._localEvents, ..._plannerEvents],
-          courses: (_token == null || _token!.isEmpty)
-              ? _localCourses
-              : [..._localCourses, ..._courses],
-          rangeDays: _activityRangeDays,
-          onCreatePlannerEvent: _createPlannerEvent,
-          onImportCalendar: _importCalendarFeed,
-          onSubscribeCalendar: _subscribeCalendarFeed,
-          onNavigateWeek: (direction) => _loadActivityWeek(
-            startDate:
-                _activityWeekStart.add(Duration(days: direction * _activityRangeDays)),
-          ),
-          onShiftStartDay: (dayDelta) => _loadActivityWeek(
-            startDate: _activityWeekStart.add(Duration(days: dayDelta)),
-          ),
-          onChangeRange: (days) => _loadActivityWeek(rangeDays: days),
-          onTogglePlannerEventCompletion: _togglePlannerEventCompletion,
-          onUpdatePlannerEvent: _updatePlannerEvent,
-          onEditCourse: _updateCourseMeta,
-          onTransferCourse: _transferCourseOwnership,
+          onTransferCourse: cloudOnly(_transferCourseOwnership),
         );
       case 4:
         return _SettingsPage(
@@ -195,8 +128,7 @@ extension _AppShellBuildPageX on _AppShellState {
                       level: DebugLogLevel.info,
                       source: 'Portal.UI',
                       message: 'API key rotated: Portal.UI/api_key.rotate — '
-                          'new prefix ${newPrefix.isEmpty ? "<unknown>" : newPrefix}; '
-                          'the previous key is now invalid.',
+                          'the old key is no longer valid.',
                     );
                     return result;
                   } catch (e) {
@@ -246,27 +178,15 @@ extension _AppShellBuildPageX on _AppShellState {
                 }
               : null),
           // Folder mode sends no GitHub status request until Phase 5 (9.3).
+          courseSyncBuilder: githubCourseSyncBuilder(_courses),
           githubSyncCardBuilder: cloudOnly(_token != null
               ? () => GithubSyncExperimentalCard(
-                    appId: 'portal',
+                    key: ObjectKey(_token),
+                    apiBaseUrl: _httpClient?.baseUrl,
                     onLoadStatus: () => widget.client.githubSyncStatus(_token!),
                     onListRepos: () => widget.client.githubSyncRepos(_token!),
-                    onConnect: ({
-                      required String installationId,
-                      String? accountLogin,
-                      String? repoFullName,
-                      String? repoDefaultBranch,
-                    }) =>
-                        widget.client.githubSyncCallback(_token!, {
-                      'installation_id': installationId,
-                      if (accountLogin != null && accountLogin.isNotEmpty)
-                        'account_login': accountLogin,
-                      if (repoFullName != null && repoFullName.isNotEmpty)
-                        'repo_full_name': repoFullName,
-                      if (repoDefaultBranch != null &&
-                          repoDefaultBranch.isNotEmpty)
-                        'repo_default_branch': repoDefaultBranch,
-                    }),
+                    onConnect: (payload) =>
+                        widget.client.githubSyncCallback(_token!, payload),
                     onPushNow: ({bool includeAssets = false}) =>
                         widget.client.githubSyncPush(
                       _token!,
@@ -277,7 +197,7 @@ extension _AppShellBuildPageX on _AppShellState {
                   )
               : null),
           onExportLocalData: _exportLocalArchive,
-          onRestoreFromLocalImport: _restoreFromLocalImport,
+          onRestoreFromLocalImport: cloudOnly(_restoreFromLocalImport),
         );
       default:
         return const SizedBox.shrink();

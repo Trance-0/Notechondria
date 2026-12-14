@@ -56,7 +56,8 @@ extension _AppShellLocalTrashX on _AppShellState {
     }
     final restored = {
       ...Map<String, dynamic>.from(raw),
-      'id': _LocalAppStore.newDraftId(),
+      'id': -DateTime.now().microsecondsSinceEpoch,
+      'client_draft_id': _LocalAppStore.newDraftId(),
       'last_edit': DateTime.now().toUtc().toIso8601String(),
     };
     _localDrafts = [..._localDrafts, restored];
@@ -72,11 +73,11 @@ extension _AppShellLocalTrashX on _AppShellState {
       source: 'Portal.LocalStore/restore_trashed_draft',
       message: 'Draft restored from local recycle bin: '
           'Portal.LocalStore/restore_trashed_draft \u2014 '
-          "'$title' re-added as a local draft; cloud copy left untouched.",
+          "'$title' re-added as a local draft; original copy left untouched.",
     );
     return ActionFeedback(
       message: 'Draft restored: Portal.LocalStore/restore_trashed_draft \u2014 '
-          "'$title' is back. The cloud copy was not touched.",
+          "'$title' is back. Other copies are unchanged.",
     );
   }
 
@@ -93,7 +94,8 @@ extension _AppShellLocalTrashX on _AppShellState {
     }
     final restored = {
       ...Map<String, dynamic>.from(raw),
-      'id': _LocalAppStore.newCourseId(),
+      'id': -DateTime.now().microsecondsSinceEpoch,
+      'client_course_id': _LocalAppStore.newCourseId(),
       'last_edit': DateTime.now().toUtc().toIso8601String(),
     };
     _localCourses = [..._localCourses, restored];
@@ -109,12 +111,12 @@ extension _AppShellLocalTrashX on _AppShellState {
       source: 'Portal.LocalStore/restore_trashed_course',
       message: 'Category restored from local recycle bin: '
           'Portal.LocalStore/restore_trashed_course \u2014 '
-          "'$title' re-added as a local category; cloud copy left untouched.",
+          "'$title' re-added as a local category; original copy left untouched.",
     );
     return ActionFeedback(
       message:
           'Category restored: Portal.LocalStore/restore_trashed_course \u2014 '
-          "'$title' is back. The cloud copy was not touched.",
+          "'$title' is back. Other copies are unchanged.",
     );
   }
 
@@ -148,8 +150,7 @@ extension _AppShellLocalTrashX on _AppShellState {
                   Padding(
                     padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
                     child: Text(
-                      'Drafts and categories kept here for 30 days after a '
-                      'successful cloud sync.',
+                      'Drafts and courses stay here for 30 days after a move or deletion.',
                       style: Theme.of(ctx).textTheme.bodySmall,
                     ),
                   ),

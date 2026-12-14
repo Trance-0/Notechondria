@@ -7,7 +7,7 @@ class NotechondriaApp extends StatefulWidget {
     this.client,
     this.initialIndex = 0,
     this.title = 'Notechondria',
-    this.visibleIndices = const <int>[0, 1, 2, 3, 4],
+    this.visibleIndices = const <int>[0, 1, 3],
     this.localFolder,
   });
 
@@ -82,14 +82,15 @@ class _NotechondriaAppState extends State<NotechondriaApp> {
       supportedLocales: AppLocalizations.supportedLocales,
       themeMode: _themeMode,
       theme: ThemeData(
+        fontFamilyFallback: const ['Notechondria CJK'],
         useMaterial3: true,
         colorScheme: ColorScheme.fromSeed(
           seedColor: seedColor,
           brightness: Brightness.light,
         ),
-        scaffoldBackgroundColor: const Color(0xFFFAF8F1),
       ),
       darkTheme: ThemeData(
+        fontFamilyFallback: const ['Notechondria CJK'],
         useMaterial3: true,
         colorScheme: ColorScheme.fromSeed(
           seedColor: seedColor,
@@ -118,7 +119,7 @@ class AppShell extends StatefulWidget {
     this.onLocaleChanged,
     this.initialIndex = 0,
     this.appTitle = 'Notechondria',
-    this.visibleIndices = const <int>[0, 1, 2, 3, 4],
+    this.visibleIndices = const <int>[0, 1, 3],
     this.localFolder,
   });
 
@@ -229,8 +230,6 @@ class _AppShellState extends State<AppShell>
   // AppShellSessionMixin wiring. Planner has no multi-device UI
   // and doesn't persist the session client-side, so the metadata
   // and persistSession hooks fall through to the mixin defaults.
-  // The one per-app override is `clearAppSpecificSessionFields`,
-  // which resets `_plannerEvents` on logout.
   @override
   set token(String? value) => _token = value;
   @override
@@ -269,7 +268,23 @@ class _AppShellState extends State<AppShell>
   @override
   Future<void> syncAllLocalDrafts() => _syncAllLocalDrafts();
   @override
-  void clearAppSpecificSessionFields() => _clearPlannerSessionFields();
+  void clearAppSpecificSessionFields() {
+    // Invalidate old responses before the next account or storage mode
+    // takes over. No folder rows should reach the browser cache.
+    _loadGeneration++;
+    _notesGeneration++;
+    _courseRequest++;
+    _loadingCourse = false;
+    _courses = const [];
+    _courseNotes = const [];
+    _learnerNotes = const [];
+    _selectedNote = null;
+    _selectedCourse = null;
+    _learnerSearchQuery = '';
+    _isLoadingMoreNotes = false;
+    _hasMoreLearnerNotes = false;
+    _learnerNotesOffset = 0;
+  }
 
   // Session metadata hooks are no-ops post-Casdoor cutover: Casdoor
   // owns session lifecycle, so the SPA no longer tracks per-device
@@ -307,20 +322,32 @@ class _AppShellState extends State<AppShell>
   // for the rationale + auto-prune policy.
   List<Map<String, dynamic>> _localTrashedDrafts = const [];
   List<Map<String, dynamic>> _localTrashedCourses = const [];
-  List<Map<String, dynamic>> _activity = const [];
-  List<Map<String, dynamic>> _plannerEvents = const [];
-  List<Map<String, dynamic>> _calendarFeeds = const [];
-
-  /// Calendars imported on this device (0.1.199, `core/local_calendar.dart`).
+  // Legacy imports are retained solely for .nchron export.
   List<Map<String, dynamic>> _localCalendarFeeds = const [];
-  Map<String, dynamic>? _activityWeek;
   Map<String, dynamic>? _selectedCourse;
   Map<String, dynamic>? _selectedNote;
   Map<String, dynamic> _localSettings = _LocalAppStore.defaultSettings();
   Map<String, dynamic> _localStats = _LocalAppStore.defaultStats();
   Map<String, dynamic> _localCache = _LocalAppStore.defaultCache();
-  DateTime _activityWeekStart = _dateOnly(DateTime.now());
-  bool _hasMoreLearnerNotes = true;
+  int _loadGeneration = 0;
+  int _notesGeneration = 0;
+  int _courseRequest = 0;
+  String? _moduleFilter;
+  bool _loadingCourse = false;
+  bool _openingNote = false;
+  KnowledgeTab _tab = KnowledgeTab.feed;
+  bool get _offline => !inFolderMode && _localSettings['offline_mode'] == true;
+  bool get _signedIn => _token?.isNotEmpty ?? false;
+  bool get _ownsLocalData =>
+      (_localSettings['foreign_local_data_owner']?.toString() ?? '').isEmpty;
+  bool get _showLocalData =>
+      !_signedIn ||
+      (_ownsLocalData && (!inFolderMode || canMoveBrowserDataToFolder));
+  List<Map<String, dynamic>> get _visibleDrafts =>
+      _showLocalData ? _localDrafts : const [];
+  List<Map<String, dynamic>> get _visibleLocalCourses =>
+      _showLocalData ? _localCourses : const [];
+  bool _hasMoreLearnerNotes = false;
   bool _isLoadingMoreNotes = false;
   bool _coursePanelExpanded = true;
   bool _whatsNewPromptShown = false;
@@ -338,7 +365,7 @@ class _AppShellState extends State<AppShell>
       Completer<HandshakeResult?>();
   DateTime? _startupHandshakeReuseUntil;
   final ValueNotifier<String> _splashStatus =
-      ValueNotifier<String>('Starting planner');
+      ValueNotifier<String>('Starting library');
   String _learnerSearchQuery = '';
 
   HttpNotechondriaClient? get _httpClient =>
@@ -346,103 +373,56 @@ class _AppShellState extends State<AppShell>
           ? widget.client as HttpNotechondriaClient
           : null;
 
-  static const List<String> _titles = [
-    'Learner View',
-    'Course View',
-    'Activity View',
-    'Settings',
-  ];
+  // Keep existing settings IDs stable across installed builds.
+  static const _paths = {0: '/', 1: '/courses', 3: '/settings'};
+  static const _icons = {
+    0: Icons.auto_stories_outlined,
+    1: Icons.collections_bookmark_outlined,
+    3: Icons.settings_outlined,
+  };
 
-  static const List<NavigationDestination> _destinations = [
-    NavigationDestination(
-        icon: Icon(Icons.menu_book_outlined), label: 'Learner'),
-    NavigationDestination(icon: Icon(Icons.school_outlined), label: 'Course'),
-    NavigationDestination(
-        icon: Icon(Icons.timeline_outlined), label: 'Activity'),
-    NavigationDestination(
-        icon: Icon(Icons.settings_outlined), label: 'Settings'),
-  ];
+  String _title(int index) => switch (index) {
+        0 => context.words('Library', '知识库'),
+        1 => context.words('Courses', '课程'),
+        _ => AppLocalizations.of(context).navSettings,
+      };
 
   List<int> get _visibleIndices {
-    final visible = widget.visibleIndices
-        .where((index) => index >= 0 && index < _titles.length)
-        .toList(growable: false);
-    return visible.isEmpty
-        ? List<int>.generate(_titles.length, (i) => i)
-        : visible;
+    final visible = widget.visibleIndices.where(_paths.containsKey).toSet();
+    return visible.isEmpty ? _paths.keys.toList() : visible.toList();
   }
 
-  int get _selectedNavIndex {
-    final idx = _visibleIndices.indexOf(_selectedIndex);
-    return idx >= 0 ? idx : 0;
-  }
-
-  // Unique URL per full-screen tab (0.1.186): the address bar always
-  // identifies the surface on screen; modal dialogs stay URL-less.
-  static const List<String> _tabPaths = [
-    '/',
-    '/courses',
-    '/activity',
-    '/settings',
-  ];
+  String get _feedPath => _tab == KnowledgeTab.feed ? '/' : '/${_tab.name}';
 
   void _selectActualIndex(int index) {
-    setState(() {
-      _selectedIndex = index;
-    });
-    url_strategy.replaceBrowserPath(
-        _tabPaths[index.clamp(0, _tabPaths.length - 1)]);
+    if (!_visibleIndices.contains(index)) return;
+    if (_selectedIndex == 1 && index == 1) _closeCourse();
+    setState(() => _selectedIndex = index);
+    url_strategy.replaceBrowserPath(index == 0 ? _feedPath : _paths[index]!);
   }
-
-  void _handleVisibleDestinationSelected(int visibleIndex) {
-    final actual = _visibleIndices[visibleIndex];
-    _selectActualIndex(actual);
-  }
-
-  bool _showWidePageHeader(int index) => index == 3;
-
-  bool _showCompactPageHeader(int index) => index != 2;
 
   @override
   void initState() {
     super.initState();
-    var initial = widget.initialIndex;
-    // Cold-start tab deep link (`#/courses` etc.).
     final fragment = Uri.base.fragment;
-    final tabFromUrl = _tabPaths.indexOf(
-        fragment.startsWith('/') ? fragment : '/$fragment');
-    if (tabFromUrl > 0) {
-      initial = tabFromUrl;
-    }
-    final clamped = initial.clamp(0, _titles.length - 1);
+    final path = fragment.startsWith('/') ? fragment : '/$fragment';
+    _tab = KnowledgeTab.values.firstWhere(
+      (tab) => path == '/${tab.name}',
+      orElse: () => KnowledgeTab.feed,
+    );
+    final initial = _tab != KnowledgeTab.feed
+        ? 0
+        : _paths.keys.firstWhere(
+            (i) => fragment.isNotEmpty && _paths[i] == path,
+            orElse: () => widget.initialIndex);
     _selectedIndex =
-        _visibleIndices.contains(clamped) ? clamped : _visibleIndices.first;
-    // Route the HTTP client's per-request DEBUG logs into the shared
-    // DebugLogController so every request/response pair is visible in
-    // the Debug log card.
+        _visibleIndices.contains(initial) ? initial : _visibleIndices.first;
     _httpClient?.setLogger((level, source, message) {
-      if (!mounted) return;
-      // A request sent from a build (the GitHub card's initState) logs after
-      // the frame: the debug log card cannot rebuild during a build.
-      final binding = SchedulerBinding.instance;
-      if (binding.schedulerPhase == SchedulerPhase.persistentCallbacks) {
-        binding.addPostFrameCallback((_) {
-          if (mounted) log(level: level, source: source, message: message);
-        });
-        return;
-      }
-      log(level: level, source: source, message: message);
+      if (mounted) log(level: level, source: source, message: message);
     });
     _attachLocalFolder();
     _bootstrapApp();
   }
-
-  // `_bootstrapApp` and the startup recovery actions live in
-  // `core/bootstrap.dart`.
-
-  // ---------------------------------------------------------------------------
-  // OAuth helpers
-  // ---------------------------------------------------------------------------
 
   @override
   void dispose() {
@@ -452,64 +432,6 @@ class _AppShellState extends State<AppShell>
     logController.dispose();
     super.dispose();
   }
-
-  // `_snapshotLocalStore` lives in `core/snapshot.dart`.
-
-  // `_loadLocalState` lives in `core/load_local_state.dart`.
-
-  // `_persistLocal*` helpers live in `core/local_persist.dart`.
-
-  // Planner builders live in `core/planner_builders.dart`.
-
-  // Starter workspace lives in `core/local_starter.dart`.
-
-  // Course helpers live in `core/course_helpers.dart`.
-
-  List<Map<String, dynamic>> _localNotesForCourse(Map<String, dynamic> course) {
-    final localId = (course['id'] as num?)?.toInt();
-    final syncedId = (course['synced_course_id'] as num?)?.toInt();
-    return _localDrafts
-        .where((draft) {
-          final metadata =
-              _decodeNoteMetadata(draft['metadata_json']?.toString() ?? '{}');
-          final courseId = (metadata['course_id'] as num?)?.toInt() ??
-              (draft['course_id'] as num?)?.toInt();
-          return courseId == localId ||
-              (syncedId != null && courseId == syncedId);
-        })
-        .map((item) => Map<String, dynamic>.from(item))
-        .toList(growable: false);
-  }
-
-  // `_loadInitialData` lives in `core/initial_data.dart`.
-
-  // Draft helpers live in `core/draft_helpers.dart`.
-
-  // Note loading lives in `core/note_loading.dart`.
-
-  // Settings helpers live in `core/settings_helpers.dart`.
-
-  // applyAuthPayload + logout moved into the shared
-  // AppShellSessionMixin (notechondria_shared 0.1.82). Per-app
-  // wiring (clearAppSpecificSessionFields resets _plannerEvents)
-  // is at the top of this class. _parseUpdatedAt was inlined into
-  // the mixin too — same body in all three apps.
-
-  // Settings comparers live in `core/settings_comparers.dart`.
-
-  // Draft sync lives in `core/draft_sync.dart`.
-
-  // Settings actions live in `core/settings_actions.dart`.
-
-  // Local course/draft builders live in `core/local_course_builders.dart`.
-
-  // Note CRUD lives in `core/note_crud.dart`.
-
-  // Calendar actions live in `core/calendar.dart`.
-
-  // Note-session tracking lives in `core/note_sessions.dart`.
-
-  // Maintenance actions live in `core/maintenance_actions.dart`.
 
   @override
   Widget build(BuildContext context) {
@@ -525,455 +447,200 @@ class _AppShellState extends State<AppShell>
     }
     final scaffold = _withFolderBanner(_folderGateView() ??
         LayoutBuilder(
-          builder: (context, constraints) {
-            final isWideLayout = constraints.maxWidth >= 960;
-            if (isWideLayout) {
-              return _buildWideScaffold(context);
-            }
-            return _buildCompactScaffold(context);
-          },
-        ));
+            builder: (context, constraints) =>
+                _buildScaffold(wide: constraints.maxWidth >= 960)));
     if (_showSplash) {
-      return Stack(
-        children: [
-          scaffold,
-          Positioned.fill(
-            child: SplashScreen(
-              appTitle: l10n.appNamePlanner,
-              appVersion: _kAppVersion,
-              loadingStatus: _splashStatus,
-              apiBaseUrl: _localSettings['api_base_url']?.toString(),
-              onFinished: () {
-                setState(() {
-                  _showSplash = false;
-                  if (_isLoading) _isLoading = false;
-                });
-              },
-            ),
-          ),
-        ],
+      // Folder sign-in can finish before the first content frame. Keep a
+      // scaffold registered to receive its status messages during startup.
+      return Scaffold(
+        body: SplashScreen(
+          appTitle: l10n.appNamePlanner,
+          appVersion: _kAppVersion,
+          loadingStatus: _splashStatus,
+          apiBaseUrl: _localSettings['api_base_url']?.toString(),
+          onFinished: () {
+            setState(() {
+              _showSplash = false;
+              if (_isLoading) _isLoading = false;
+            });
+          },
+        ),
       );
     }
     return scaffold;
   }
 
-  Widget _buildCompactScaffold(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        elevation: 0,
-        title: _showCompactPageHeader(_selectedIndex)
-            ? Text(_titles[_selectedIndex])
-            : null,
-        backgroundColor: Colors.transparent,
-      ),
-      body: _buildBody(),
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: _selectedNavIndex,
-        onDestinationSelected: _handleVisibleDestinationSelected,
-        destinations: _visibleIndices
-            .map((index) => _destinations[index])
-            .toList(growable: false),
-      ),
-    );
-  }
-
-  Widget _buildWideScaffold(BuildContext context) {
+  Widget _buildScaffold({required bool wide}) {
+    final indices = _visibleIndices;
+    final inCourse = _selectedIndex == 1 && _selectedCourse != null;
     final l10n = AppLocalizations.of(context);
-    final colorScheme = Theme.of(context).colorScheme;
-    final subscribedCourses =
-        _courses.where((course) => course['is_subscribed'] == true).toList();
-    return Scaffold(
-      body: SafeArea(
-        child: Row(
-          children: [
-            Container(
-              width: 240,
-              decoration: BoxDecoration(
-                color: colorScheme.surface,
-                border: Border(
-                  right: BorderSide(color: colorScheme.outlineVariant),
-                ),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(20, 24, 20, 12),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          l10n.appNamePlanner,
-                          style: Theme.of(context)
-                              .textTheme
-                              .headlineSmall
-                              ?.copyWith(
-                                fontWeight: FontWeight.w800,
-                              ),
-                        ),
-                        const SizedBox(height: 6),
-                        Text(
-                          'Wide layout',
-                          style:
-                              Theme.of(context).textTheme.bodyMedium?.copyWith(
-                                    color: colorScheme.onSurfaceVariant,
-                                  ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  Expanded(
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 12),
-                      child: Column(
+    final colors = Theme.of(context).colorScheme;
+    return PopScope(
+      canPop: !inCourse,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && inCourse) _closeCourse();
+      },
+      child: Scaffold(
+        body: SafeArea(
+          bottom: wide,
+          child: Row(
+            children: [
+              if (wide) ...[
+                _buildSidebar(indices),
+                VerticalDivider(width: 1, color: colors.outlineVariant),
+              ],
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    SizedBox(
+                      height: 56,
+                      child: Row(
                         children: [
-                          // Non-settings entries only; Settings is pinned to
-                          // the bottom of the sidebar below. Planner_app has
-                          // only 4 modules (0=Learner, 1=Course, 2=Activity,
-                          // 3=Settings).
-                          for (final index
-                              in _visibleIndices.where((index) => index != 3))
-                            SidebarItem(
-                              icon: (_destinations[index].icon as Icon).icon!,
-                              label: _titles[index],
-                              selected: _selectedIndex == index,
-                              onTap: () => _selectActualIndex(index),
+                          if (inCourse)
+                            BackButton(onPressed: _closeCourse)
+                          else
+                            const SizedBox(width: 18),
+                          Expanded(
+                            child: Text(
+                              _title(_selectedIndex),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context)
+                                  .textTheme
+                                  .titleLarge
+                                  ?.copyWith(fontWeight: FontWeight.w700),
                             ),
-                          if (subscribedCourses.isNotEmpty &&
-                              _visibleIndices.contains(1)) ...[
-                            const SizedBox(height: 12),
-                            Flexible(
-                              child: WideCourseSidebarSection(
-                                expanded: _coursePanelExpanded,
-                                courses: subscribedCourses,
-                                selectedCourseId:
-                                    (_selectedCourse?['id'] as num?)?.toInt(),
-                                onToggleExpanded: () {
-                                  setState(() {
-                                    _coursePanelExpanded =
-                                        !_coursePanelExpanded;
-                                  });
-                                },
-                                onSelectCourse: (course) {
-                                  setState(() {
-                                    _selectedIndex = 1;
-                                  });
-                                  _selectCourse(course);
-                                },
-                              ),
+                          ),
+                          if (_selectedIndex == 0)
+                            IconButton(
+                              tooltip: l10n.feedImportMarkdown,
+                              icon: const Icon(Icons.file_upload_outlined),
+                              onPressed: _importMarkdownNote,
                             ),
-                          ],
+                          if (_selectedIndex == 1 &&
+                              !inCourse &&
+                              (_signedIn || _showLocalData))
+                            IconButton(
+                              key: const Key('course-create'),
+                              tooltip: context.words('Create course', '创建课程'),
+                              icon:
+                                  const Icon(Icons.create_new_folder_outlined),
+                              onPressed: () => _editCourse(),
+                            ),
+                          if (_selectedIndex == 0 ||
+                              inCourse && _selectedCourse?['is_owned'] == true)
+                            IconButton.filled(
+                              key: const Key('learner-add-note-fab'),
+                              tooltip: l10n.feedComposerCreate,
+                              onPressed: () => _composeNote(
+                                  course: inCourse ? _selectedCourse : null),
+                              icon: const Icon(Icons.add),
+                            ),
+                          const SizedBox(width: 10),
                         ],
                       ),
                     ),
-                  ),
-                  if (_visibleIndices.contains(3))
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(12, 0, 12, 16),
-                      child: SidebarItem(
-                        icon: Icons.settings_outlined,
-                        label: 'Settings',
-                        selected: _selectedIndex == 3,
-                        onTap: () => _selectActualIndex(3),
+                    if (!_offline && !inFolderMode && !_showSplash)
+                      VersionUpdateBanner(
+                        frontendVersion: _kAppVersion,
+                        probe: _probeBackendVersion,
                       ),
-                    ),
-                ],
-              ),
-            ),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  if (_showWidePageHeader(_selectedIndex))
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(24, 24, 24, 0),
-                      child: Text(
-                        _titles[_selectedIndex],
-                        style:
-                            Theme.of(context).textTheme.headlineSmall?.copyWith(
-                                  fontWeight: FontWeight.w700,
-                                ),
+                    if ((_isLoading || _loadingCourse || _openingNote) &&
+                        !_showSplash)
+                      const LinearProgressIndicator(minHeight: 2),
+                    if (_errorMessage != null)
+                      ConstrainedBox(
+                        constraints: BoxConstraints(
+                            maxHeight: MediaQuery.sizeOf(context).height * .28),
+                        child: SingleChildScrollView(
+                            child: LoadErrorBanner(
+                          message: _errorMessage!,
+                          source: 'Planner.Startup/initial_data',
+                          onWorkOffline:
+                              cloudOnly(_offline ? null : _workOffline),
+                          onRetry: _retryStartup,
+                          onDismiss: () => setState(() => _errorMessage = null),
+                        )),
                       ),
+                    Expanded(
+                      child: switch (_selectedIndex) {
+                        0 => _buildLibrary(),
+                        1 => _buildCourses(),
+                        _ => _buildSettings(),
+                      },
                     ),
-                  Expanded(child: _buildBody()),
-                ],
+                  ],
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
+        bottomNavigationBar: wide ||
+                indices.length < 2 ||
+                MediaQuery.viewInsetsOf(context).bottom > 0
+            ? null
+            : NavigationBar(
+                height: 64,
+                selectedIndex: indices.indexOf(_selectedIndex),
+                onDestinationSelected: (i) => _selectActualIndex(indices[i]),
+                destinations: [
+                  for (final index in indices)
+                    NavigationDestination(
+                        icon: Icon(_icons[index]), label: _title(index)),
+                ],
+              ),
       ),
     );
   }
 
-  Widget _buildBody() {
-    return AnimatedSwitcher(
-      duration: const Duration(milliseconds: 250),
-      child: SelectionArea(
+  Widget _buildSidebar(List<int> indices) {
+    final courses = [
+      ..._visibleLocalCourses,
+      ..._courses
+          .where((c) => c['is_owned'] == true || c['is_subscribed'] == true),
+    ];
+    Widget item(int index) => SidebarItem(
+          icon: _icons[index]!,
+          label: _title(index),
+          selected: _selectedIndex == index,
+          onTap: () => _selectActualIndex(index),
+        );
+    return SizedBox(
+      width: 240,
+      child: Padding(
+        padding: const EdgeInsets.all(12),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            VersionUpdateBanner(
-              frontendVersion: _kAppVersion,
-              probe: _probeBackendVersion,
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 10, 4, 20),
+              child: Text('Notechondria',
+                  style: Theme.of(context)
+                      .textTheme
+                      .titleLarge
+                      ?.copyWith(fontWeight: FontWeight.w800)),
             ),
-            // Never under the splash: one loading surface at a time.
-            if (_isLoading && !_showSplash)
-              const LinearProgressIndicator(minHeight: 2),
-            if (_errorMessage != null)
-              LoadErrorBanner(
-                message: _errorMessage!,
-                source: 'Planner.Startup/initial_data',
-                onWorkOffline: cloudOnly(
-                    _localSettings['offline_mode'] != true
-                        ? _workOffline
-                        : null),
-                onRetry: _retryStartup,
-                onDismiss: () => setState(() => _errorMessage = null),
-              ),
+            for (final i in indices.where((i) => i != 3)) item(i),
+            const SizedBox(height: 12),
             Expanded(
-              child: AnimatedSwitcher(
-                duration: const Duration(milliseconds: 300),
-                switchInCurve: Curves.easeOut,
-                switchOutCurve: Curves.easeIn,
-                transitionBuilder: (child, animation) {
-                  return FadeTransition(
-                    opacity: animation,
-                    child: SlideTransition(
-                      position: Tween<Offset>(
-                        begin: const Offset(0.03, 0),
-                        end: Offset.zero,
-                      ).animate(animation),
-                      child: child,
-                    ),
-                  );
-                },
-                child: KeyedSubtree(
-                  key: ValueKey<int>(_selectedIndex),
-                  child: _buildPage(),
-                ),
-              ),
+              child: indices.contains(1) && courses.isNotEmpty
+                  ? WideCourseSidebarSection(
+                      expanded: _coursePanelExpanded,
+                      courses: courses,
+                      selectedCourseId: _selectedIndex == 1
+                          ? (_selectedCourse?['id'] as int?)
+                          : null,
+                      onToggleExpanded: () => setState(
+                          () => _coursePanelExpanded = !_coursePanelExpanded),
+                      onSelectCourse: _selectCourse,
+                    )
+                  : const SizedBox.shrink(),
             ),
+            if (indices.contains(3)) item(3),
           ],
         ),
       ),
     );
-  }
-
-  void _handleDestinationSelected(int index) {
-    _selectActualIndex(index);
-  }
-
-  Widget _buildPage() {
-    switch (_selectedIndex) {
-      case 0:
-        return _LearnerPage(
-          notes: _learnerNotes,
-          localDrafts: _localDrafts,
-          courses: (_token == null || _token!.isEmpty)
-              ? [..._localCourses]
-              : [..._localCourses, ..._courses],
-          selectedNote: _selectedNote,
-          editorMode: _settings?['editor_mode']?.toString() ?? 'P',
-          hasMoreNotes: _hasMoreLearnerNotes,
-          isLoadingMore: _isLoadingMoreNotes,
-          searchQuery: _learnerSearchQuery,
-          isAuthenticated: _token != null && _token!.isNotEmpty,
-          apiBaseUrl: _localSettings['api_base_url']?.toString() ??
-              _httpClient?.baseUrl,
-          onSearchChanged: (value) =>
-              _loadLearnerNotes(reset: true, query: value),
-          onLoadMore: () => _loadLearnerNotes(),
-          onOpenNote: _selectNote,
-          onFetchNoteDetail: _fetchNoteDetail,
-          onCreateNote: _createNote,
-          onImportMarkdown: _importMarkdownNote,
-          onExportNote: _exportNote,
-          onSaveNote: _saveNote,
-          onGetNoteHistory: _getNoteHistory,
-          onSnapshotNote: _snapshotNote,
-          onRestoreNoteVersion: _restoreNoteVersion,
-          onStartNoteSession: _startNoteSession,
-          onFinishNoteSession: _finishNoteSession,
-          onDeleteNote: _deleteNoteToRecycleBin,
-          onSyncLocalDraft: _syncLocalDraft,
-          onSyncAllLocalDrafts: _syncAllLocalDrafts,
-          onLogEvent: appendUiLog,
-          onUploadCover: _token != null
-              ? (noteId, file) =>
-                  widget.client.uploadNoteCoverImage(_token!, noteId, file)
-              : null,
-          onDeleteCover: _token != null
-              ? (noteId) => widget.client.deleteNoteCoverImage(_token!, noteId)
-              : null,
-          offlineMode: !inFolderMode && _localSettings['offline_mode'] == true,
-          onLoadPublicNotes: () => _loadLearnerNotes(),
-        );
-      case 1:
-        return _CoursePage(
-          courses: _courses,
-          localCourses: _localCourses,
-          selectedCourse: _selectedCourse,
-          notes: _courseNotes,
-          localNotes: _localDrafts,
-          isAuthenticated: _token != null && _token!.isNotEmpty,
-          canCreateLocalCourses: true,
-          apiBaseUrl: _localSettings['api_base_url']?.toString() ??
-              _httpClient?.baseUrl,
-          onCourseChanged: _selectCourse,
-          onCreateLocalCourse: _createLocalCourse,
-          onSyncLocalData: _syncAllLocalData,
-          onSubscribe: _subscribeToCourse,
-          onUnsubscribe: _unsubscribeFromCourse,
-          onFetchNoteDetail: _fetchNoteDetail,
-        );
-      case 2:
-        return _ActivityPage(
-          activityWeek: _activityWeek,
-          isAuthenticated: _token != null && _token!.isNotEmpty,
-          hasLocalCalendars: _localCalendarFeeds.isNotEmpty,
-          plannerEvents: _plannerEvents,
-          courses: (_token == null || _token!.isEmpty)
-              ? _localCourses
-              : [..._localCourses, ..._courses],
-          onEditCourse: _updateCourseMeta,
-          onTransferCourse: _transferCourseOwnership,
-          onCreatePlannerEvent: _createPlannerEvent,
-          onImportCalendar: _importCalendarFeed,
-          onSubscribeCalendar: _subscribeCalendarFeed,
-          onNavigateWeek: (direction) => _loadActivityWeek(
-            startDate: _activityWeekStart.add(Duration(days: direction * 7)),
-          ),
-          onShiftStartDay: (dayDelta) => _loadActivityWeek(
-            startDate: _activityWeekStart.add(Duration(days: dayDelta)),
-          ),
-          onTogglePlannerEventCompletion: _togglePlannerEventCompletion,
-        );
-      case 3:
-        return _SettingsPage(
-          profile: _profile,
-          settings: _settings,
-          localSettings: _localSettings,
-          localStats: _localStats,
-          deletedNotes: _deletedNotes,
-          onSave: _updateSettings,
-          onLogout: logout,
-          onLogin: login,
-          onReplayTour: _replayOnboarding,
-          currentLocale: _localSettings['locale']?.toString() ?? 'system',
-          onSetLocale: _setLocale,
-          onProbeStorageArch: _probeStorageArch,
-          // Folder mode (local folder 2.7, 9.3): cloud-only controls get a
-          // null callback, so the settings page hides or disables them.
-          casdoorOrgLoginUrl: cloudOnly(_casdoorOrgLoginUrl),
-          onCasdoorLogin:
-              cloudOnly(() => launchOAuth('casdoor', intent: 'login')),
-          localFolderOption: _folderSignInOption(),
-          localFolderCard: _folderStatusCard(),
-          onPing: _pingThroughFolderClient,
-          onBindCasdoor: cloudOnly((_casdoorConfigured && _token != null)
-              ? () => launchOAuth('casdoor', intent: 'bind')
-              : null),
-          onUnlinkCasdoor: cloudOnly((_casdoorConfigured && _token != null)
-              ? () async {
-                  try {
-                    await widget.client.casdoorUnlink(_token!);
-                    if (mounted) {
-                      _settings = {
-                        ..._settings ?? <String, dynamic>{},
-                        'casdoor_linked': false,
-                      };
-                      refreshState();
-                    }
-                  } catch (_) {/* swallowed; UI stays stale */}
-                }
-              : null),
-          onRestoreDeletedNote: _restoreDeletedNote,
-          onEmptyDeletedNotes: _emptyDeletedNotes,
-          onCopyLogs: _copyFrontendLogs,
-          onUploadAvatar: _uploadAvatar,
-          onSyncLocalData: _syncAllLocalData,
-          onPullCloudData:
-              cloudOnlyAction(_pullCloudNotesToLocal, _folderPullNotNeeded),
-          onClearLocalCache: _clearLocalCache,
-          onClearLocalData: _clearLocalData,
-          onRestoreTemplateCourses: cloudOnlyAction(_restoreTemplateCourses,
-              LocalFolderMessages.templateCoursesNotRestored),
-          onOpenLocalRecycleBin: _openLocalRecycleBinDialog,
-          localTrashedDraftCount: _localTrashedDrafts.length,
-          localTrashedCourseCount: _localTrashedCourses.length,
-          onOfflineModeChanged: cloudOnly(_setOfflineMode),
-          localDraftCount: _localDrafts.length,
-          localCourseCount: _localCourses.length,
-          apiBaseUrl: _localSettings['api_base_url']?.toString() ??
-              _httpClient?.baseUrl,
-          debugSnapshotListenable: _httpClient?.debugSnapshot,
-          debugHistoryListenable: _httpClient?.debugHistory,
-          debugLogController: logController,
-          uiLogs: uiLogs,
-          onExportLocalData: _exportLocalArchive,
-          onRestoreFromLocalImport: _restoreFromLocalImport,
-          onSaveMcpSkill: cloudOnly(_token != null
-              ? (String skillMd) async {
-                  try {
-                    final result = await widget.client.updateSettings(
-                      _token!,
-                      {'mcp_skill_md': skillMd},
-                    );
-                    if (mounted) {
-                      _settings = {
-                        ..._settings ?? <String, dynamic>{},
-                        'mcp_skill_md':
-                            result['mcp_skill_md']?.toString() ?? skillMd,
-                      };
-                      refreshState();
-                    }
-                    return const ActionFeedback(
-                      message: 'Agent skill saved.',
-                    );
-                  } catch (e) {
-                    final msg = e.toString().replaceFirst('Exception: ', '');
-                    return ActionFeedback(
-                      message: 'Agent skill not saved: '
-                          'Planner.Settings/skill.save — $msg.',
-                      isError: true,
-                    );
-                  }
-                }
-              : null),
-          // Folder mode sends no GitHub status request until Phase 5 (9.3).
-          githubSyncCardBuilder: cloudOnly(_token != null
-              ? () => GithubSyncExperimentalCard(
-                    appId: 'planner',
-                    onLoadStatus: () => widget.client.githubSyncStatus(_token!),
-                    onListRepos: () => widget.client.githubSyncRepos(_token!),
-                    onConnect: ({
-                      required String installationId,
-                      String? accountLogin,
-                      String? repoFullName,
-                      String? repoDefaultBranch,
-                    }) =>
-                        widget.client.githubSyncCallback(_token!, {
-                      'installation_id': installationId,
-                      if (accountLogin != null && accountLogin.isNotEmpty)
-                        'account_login': accountLogin,
-                      if (repoFullName != null && repoFullName.isNotEmpty)
-                        'repo_full_name': repoFullName,
-                      if (repoDefaultBranch != null &&
-                          repoDefaultBranch.isNotEmpty)
-                        'repo_default_branch': repoDefaultBranch,
-                    }),
-                    onPushNow: ({bool includeAssets = false}) =>
-                        widget.client.githubSyncPush(
-                      _token!,
-                      includeAssets: includeAssets,
-                    ),
-                    onDisconnect: () =>
-                        widget.client.githubSyncDisconnect(_token!),
-                  )
-              : null),
-        );
-      default:
-        return const SizedBox.shrink();
-    }
   }
 }

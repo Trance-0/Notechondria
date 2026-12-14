@@ -5,7 +5,6 @@ class _SettingsPage extends StatefulWidget {
     required this.profile,
     required this.settings,
     required this.localSettings,
-    required this.localStats,
     required this.deletedNotes,
     required this.onSave,
     required this.onLogout,
@@ -25,19 +24,17 @@ class _SettingsPage extends StatefulWidget {
     required this.onRestoreTemplateCourses,
     required this.localDraftCount,
     required this.localCourseCount,
-    required this.uiLogs,
     this.onOpenLocalRecycleBin,
     this.localTrashedDraftCount = 0,
     this.localTrashedCourseCount = 0,
     this.onOfflineModeChanged,
     this.apiBaseUrl,
-    this.debugSnapshotListenable,
-    this.debugHistoryListenable,
     this.debugLogController,
     this.onExportLocalData,
     this.onRestoreFromLocalImport,
     this.onSaveMcpSkill,
     this.githubSyncCardBuilder,
+    this.courseSyncBuilder,
     this.onReplayTour,
     this.currentLocale,
     this.onSetLocale,
@@ -50,7 +47,6 @@ class _SettingsPage extends StatefulWidget {
   final Map<String, dynamic>? profile;
   final Map<String, dynamic>? settings;
   final Map<String, dynamic> localSettings;
-  final Map<String, dynamic> localStats;
   final List<Map<String, dynamic>> deletedNotes;
   final Future<ActionFeedback> Function(
     String username,
@@ -61,8 +57,6 @@ class _SettingsPage extends StatefulWidget {
     String themePreset,
     String themeMode,
     String apiBaseUrl,
-    double deadlineTimeWeight,
-    double deadlineImportanceWeight,
   ) onSave;
   final Future<void> Function() onLogout;
   final Future<ActionFeedback> Function(String email, String password) onLogin;
@@ -128,10 +122,7 @@ class _SettingsPage extends StatefulWidget {
 
   final int localDraftCount;
   final int localCourseCount;
-  final List<String> uiLogs;
   final String? apiBaseUrl;
-  final ValueListenable<ApiDebugSnapshot?>? debugSnapshotListenable;
-  final ValueListenable<List<ApiDebugSnapshot>>? debugHistoryListenable;
   final DebugLogController? debugLogController;
   final Future<void> Function()? onExportLocalData;
   final Future<void> Function()? onRestoreFromLocalImport;
@@ -145,6 +136,7 @@ class _SettingsPage extends StatefulWidget {
   /// `app_shell` so the network callbacks bind to the authenticated
   /// client + token. Null when the user is signed out.
   final Widget Function()? githubSyncCardBuilder;
+  final Widget Function()? courseSyncBuilder;
 
   /// Local folder mode (design 1.3, 2.7): the sign-in option for the
   /// signed-out AuthHub, the status card that replaces the account rows in
@@ -163,15 +155,12 @@ class _SettingsPageState extends State<_SettingsPage> {
   late final TextEditingController _mottoController;
   late final TextEditingController _socialController;
   late final TextEditingController _apiBaseController;
-  late final TextEditingController _deadlineTimeWeightController;
-  late final TextEditingController _deadlineImportanceWeightController;
   String _editorMode = 'P';
   String _themePreset = 'teal';
   String _themeMode = 'S';
   ActionFeedback? _saveFeedback;
   bool _saving = false;
   bool _uploadingAvatar = false;
-  String? _socialLinkError;
 
   bool get _isAuthenticated =>
       widget.profile != null && widget.settings != null;
@@ -194,7 +183,8 @@ class _SettingsPageState extends State<_SettingsPage> {
           '',
     );
     _mottoController = TextEditingController(
-        text: widget.settings?['motto']?.toString() ?? '');
+      text: widget.settings?['motto']?.toString() ?? '',
+    );
     _socialController = TextEditingController(
       text: widget.settings?['social_link']?.toString() ?? '',
     );
@@ -203,14 +193,9 @@ class _SettingsPageState extends State<_SettingsPage> {
           widget.apiBaseUrl ??
           _defaultApiBaseUrl(),
     );
-    _deadlineTimeWeightController = TextEditingController(
-      text: (widget.localSettings['deadline_time_weight'] ?? 1.0).toString(),
-    );
-    _deadlineImportanceWeightController = TextEditingController(
-      text: (widget.localSettings['deadline_importance_weight'] ?? 1.0)
-          .toString(),
-    );
-    _editorMode = widget.settings?['editor_mode']?.toString() ?? 'P';
+    _editorMode = widget.settings?['editor_mode']?.toString() ??
+        widget.localSettings['editor_mode']?.toString() ??
+        'P';
     _themePreset = widget.localSettings['theme_preset']?.toString() ?? 'teal';
     _themeMode = widget.localSettings['theme_mode']?.toString() ?? 'S';
   }
@@ -236,11 +221,6 @@ class _SettingsPageState extends State<_SettingsPage> {
           widget.localSettings['api_base_url']?.toString() ??
               widget.apiBaseUrl ??
               _defaultApiBaseUrl();
-      _deadlineTimeWeightController.text =
-          (widget.localSettings['deadline_time_weight'] ?? 1.0).toString();
-      _deadlineImportanceWeightController.text =
-          (widget.localSettings['deadline_importance_weight'] ?? 1.0)
-              .toString();
       _themePreset = widget.localSettings['theme_preset']?.toString() ?? 'teal';
       _themeMode = widget.localSettings['theme_mode']?.toString() ?? 'S';
     }
@@ -253,36 +233,14 @@ class _SettingsPageState extends State<_SettingsPage> {
     _mottoController.dispose();
     _socialController.dispose();
     _apiBaseController.dispose();
-    _deadlineTimeWeightController.dispose();
-    _deadlineImportanceWeightController.dispose();
     super.dispose();
   }
 
-  bool _isValidUrl(String value) {
-    final uri = Uri.tryParse(value);
-    return uri != null &&
-        uri.hasScheme &&
-        (uri.scheme == 'http' || uri.scheme == 'https');
-  }
-
   Future<void> _submitSettings() async {
-    final social = _socialController.text.trim();
-    if (social.isNotEmpty && !_isValidUrl(social)) {
-      setState(() {
-        _socialLinkError =
-            AppLocalizations.of(context).settingsSocialLinkInvalid;
-      });
-      return;
-    }
     setState(() {
       _saving = true;
       _saveFeedback = null;
-      _socialLinkError = null;
     });
-    final deadlineTimeWeight =
-        double.tryParse(_deadlineTimeWeightController.text.trim()) ?? 1.0;
-    final deadlineImportanceWeight =
-        double.tryParse(_deadlineImportanceWeightController.text.trim()) ?? 1.0;
     final feedback = await widget.onSave(
       _usernameController.text.trim(),
       _emailController.text.trim(),
@@ -292,8 +250,6 @@ class _SettingsPageState extends State<_SettingsPage> {
       _themePreset,
       _themeMode,
       _apiBaseController.text.trim(),
-      deadlineTimeWeight,
-      deadlineImportanceWeight,
     );
     if (!mounted) {
       return;
@@ -322,23 +278,33 @@ class _SettingsPageState extends State<_SettingsPage> {
   Future<void> _runMaintenanceAction(
     Future<ActionFeedback> Function() action,
   ) async {
-    setState(() {
-      _saveFeedback = null;
-    });
     final feedback = await action();
-    if (!mounted) {
-      return;
-    }
-    setState(() {
-      _saveFeedback = feedback;
-    });
+    if (mounted)
+      showCopyableSnackBar(
+        context,
+        feedback.message,
+        isError: feedback.isError,
+      );
   }
+
+  Future<bool> _confirm(String title, String message) async =>
+      await showDialog<bool>(
+        context: context,
+        builder: (ctx) => ConfirmWithDelayDialog(
+          title: title,
+          message: message,
+          confirmLabel: AppLocalizations.of(ctx).commonDelete,
+          delaySeconds: 3,
+        ),
+      ) ==
+      true;
 
   Future<void> _openRecycleBinDialog() async {
     final l10n = AppLocalizations.of(context);
     await showDialog<void>(
       context: context,
       builder: (context) => AlertDialog(
+        insetPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 18),
         title: Text(l10n.settingsRecycleBinTitle),
         content: SizedBox(
           width: 560,
@@ -354,7 +320,23 @@ class _SettingsPageState extends State<_SettingsPage> {
                       alignment: Alignment.centerRight,
                       child: TextButton(
                         onPressed: () async {
-                          await widget.onEmptyDeletedNotes();
+                          if (!await _confirm(
+                            l10n.settingsEmptyRecycleBin,
+                            this.context.words(
+                                  'All notes in the bin will be permanently deleted.',
+                                  '将永久删除回收站中的所有笔记。',
+                                ),
+                          )) return;
+                          try {
+                            await widget.onEmptyDeletedNotes();
+                          } catch (error) {
+                            if (mounted)
+                              showCopyableSnackBar(
+                                this.context,
+                                describeRequestFailure(error),
+                                isError: true,
+                              );
+                          }
                           if (context.mounted) {
                             Navigator.of(context).pop();
                           }
@@ -363,8 +345,7 @@ class _SettingsPageState extends State<_SettingsPage> {
                       ),
                     ),
                     const SizedBox(height: 8),
-                    SizedBox(
-                      height: 320,
+                    Flexible(
                       child: ListView(
                         shrinkWrap: true,
                         children: [
@@ -384,7 +365,16 @@ class _SettingsPageState extends State<_SettingsPage> {
                                 ),
                                 trailing: TextButton(
                                   onPressed: () async {
-                                    await widget.onRestoreDeletedNote(note);
+                                    try {
+                                      await widget.onRestoreDeletedNote(note);
+                                    } catch (error) {
+                                      if (mounted)
+                                        showCopyableSnackBar(
+                                          this.context,
+                                          describeRequestFailure(error),
+                                          isError: true,
+                                        );
+                                    }
                                     if (context.mounted) {
                                       Navigator.of(context).pop();
                                     }
@@ -412,309 +402,247 @@ class _SettingsPageState extends State<_SettingsPage> {
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
-    return ListView(
-      padding: const EdgeInsets.all(20),
-      children: [
-        Text(
-          l10n.plannerSettingsTitle,
-          style: Theme.of(context)
-              .textTheme
-              .headlineSmall
-              ?.copyWith(fontWeight: FontWeight.w800),
-        ),
-        const SizedBox(height: 8),
-        Text(l10n.plannerSettingsDescription),
-        const SizedBox(height: 20),
-        // Storage usage — local-data breakdown + browser quota. The
-        // shared card is fed the planner's bucket sizes, attachment
-        // bytes, and the backend storage-arch probe.
-        _StorageUsageSection(
-          backendHost: _hostOf(
-            widget.apiBaseUrl ?? widget.localSettings['api_base_url'],
-          ),
-          onProbeStorageArch: widget.onProbeStorageArch,
-        ),
-        const SizedBox(height: 16),
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  l10n.plannerLoginSyncTitle,
-                  style: Theme.of(context)
-                      .textTheme
-                      .titleMedium
-                      ?.copyWith(fontWeight: FontWeight.w700),
-                ),
-                const SizedBox(height: 8),
-                if (!_isAuthenticated) ...[
-                  Text(l10n.plannerLoginSyncHelp),
-                  const SizedBox(height: 12),
-                  AuthHub(
-                    onLogin: widget.onLogin,
-                    onCasdoorLogin: widget.onCasdoorLogin,
-                    casdoorOrgLoginUrl: widget.casdoorOrgLoginUrl,
-                    apiBaseUrl: widget.apiBaseUrl,
-                    localFolderOption: widget.localFolderOption,
-                  ),
-                ] else if (widget.localFolderCard != null &&
-                    widget.profile?['is_local_folder'] == true) ...[
-                  widget.localFolderCard!,
-                ] else ...[
-                  Text(
-                    l10n.plannerSignedInAs(
-                      widget.profile?['email']?.toString() ??
-                          widget.profile?['username']?.toString() ??
-                          l10n.commonUser,
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  Wrap(
-                    spacing: 10,
-                    runSpacing: 10,
-                    children: [
-                      FilledButton.icon(
-                        onPressed: () => _runMaintenanceAction(
-                          () => widget.onSyncLocalData(announce: false),
-                        ),
-                        icon: const Icon(Icons.cloud_upload_outlined),
-                        label: Text(l10n.settingsPushLocalCloud),
-                      ),
-                      OutlinedButton.icon(
-                        onPressed: () =>
-                            _runMaintenanceAction(widget.onPullCloudData),
-                        icon: const Icon(Icons.download_for_offline_outlined),
-                        label: Text(l10n.settingsPullCloudLocal),
-                      ),
-                      if (widget.onOpenLocalRecycleBin != null)
-                        OutlinedButton.icon(
-                          onPressed: widget.onOpenLocalRecycleBin,
-                          icon: const Icon(Icons.restore_from_trash_outlined),
-                          label: Text(
-                            l10n.settingsLocalRecycleCount(
-                              widget.localTrashedDraftCount +
-                                  widget.localTrashedCourseCount,
-                            ),
-                          ),
-                        ),
-                      if (widget.onExportLocalData != null)
-                        OutlinedButton.icon(
-                          onPressed: () => widget.onExportLocalData!(),
-                          icon: const Icon(Icons.file_download_outlined),
-                          label: Text(l10n.settingsDownloadLocalData),
-                        ),
-                      if (widget.onRestoreFromLocalImport != null)
-                        OutlinedButton.icon(
-                          onPressed: () => widget.onRestoreFromLocalImport!(),
-                          icon: const Icon(Icons.file_upload_outlined),
-                          label: Text(l10n.settingsRestoreLocalArchive),
-                        ),
-                      OutlinedButton(
-                        onPressed: widget.onLogout,
-                        child: Text(l10n.settingsSignOut),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 16),
-                  _ConnectedAccountsSection(
-                    onBindCasdoor: widget.onBindCasdoor,
-                    onUnlinkCasdoor: widget.onUnlinkCasdoor,
-                    casdoorLinked: widget.settings?['casdoor_linked'] == true,
-                    casdoorOrgLoginUrl: widget.casdoorOrgLoginUrl,
-                  ),
-                  // 0.1.119: Agent Skill (McpSkillSection) moved out
-                  // of the account card and into a sibling
-                  // "Integrations" card below — matches editor's
-                  // API-settings placement so the MCP skill markdown
-                  // doesn't read as an account / sign-in concern.
-                  // TODO: when planner grows subpages, move
-                  // Integrations into a dedicated `_ApiSettingsPage`
-                  // like editor + portal.
-                ],
-              ],
-            ),
-          ),
-        ),
-        if (widget.onSaveMcpSkill != null) ...[
-          const SizedBox(height: 16),
-          widget.githubSyncCardBuilder?.call() ??
-              const GithubSyncExperimentalCard(appId: 'planner'),
-          const SizedBox(height: 16),
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: McpSkillSection(
-                initialContent:
-                    widget.settings?['mcp_skill_md']?.toString() ?? '',
-                onSave: widget.onSaveMcpSkill!,
-              ),
-            ),
-          ),
-        ],
-        const SizedBox(height: 16),
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  l10n.plannerPreferencesTitle,
-                  style: Theme.of(context)
-                      .textTheme
-                      .titleMedium
-                      ?.copyWith(fontWeight: FontWeight.w700),
-                ),
-                const SizedBox(height: 12),
-                AppPreferencesCard(
-                  editorMode: _editorMode,
-                  themePreset: _themePreset,
-                  themeMode: _themeMode,
-                  apiBaseController: _apiBaseController,
-                  isAuthenticated: _isAuthenticated,
-                  onEditorModeChanged: (v) => setState(() => _editorMode = v),
-                  onThemePresetChanged: (v) => setState(() => _themePreset = v),
-                  onThemeModeChanged: (v) => setState(() => _themeMode = v),
-                  currentLocale: widget.onSetLocale == null
-                      ? null
-                      : (widget.localSettings['locale']?.toString() ??
-                          'system'),
-                  onLocaleChanged: widget.onSetLocale == null
-                      ? null
-                      : (v) => widget.onSetLocale!(v),
-                  onReplayTour: widget.onReplayTour,
-                  offlineMode: widget.onOfflineModeChanged == null
-                      ? null
-                      : widget.localSettings['offline_mode'] == true,
-                  onOfflineModeChanged: widget.onOfflineModeChanged == null
-                      ? null
-                      : (value) {
-                          widget.onOfflineModeChanged!(value);
-                        },
-                  extrasBuilder: (context) => Column(
+    final folder = widget.profile?['is_local_folder'] == true;
+    return Align(
+      alignment: Alignment.topCenter,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 780),
+        child: ListView(
+          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+          padding: const EdgeInsets.fromLTRB(12, 4, 12, 36),
+          children: [
+            if (widget.localFolderCard != null) widget.localFolderCard!,
+            if (!folder)
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Row(
-                        children: [
-                          Expanded(
-                            child: TextField(
-                              controller: _deadlineTimeWeightController,
-                              keyboardType:
-                                  const TextInputType.numberWithOptions(
-                                      decimal: true),
-                              decoration: InputDecoration(
-                                labelText: l10n.plannerDeadlineTimeWeight,
-                                border: const OutlineInputBorder(),
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: TextField(
-                              controller: _deadlineImportanceWeightController,
-                              keyboardType:
-                                  const TextInputType.numberWithOptions(
-                                      decimal: true),
-                              decoration: InputDecoration(
-                                labelText:
-                                    l10n.plannerDeadlineImportanceWeight,
-                                border: const OutlineInputBorder(),
-                              ),
-                            ),
-                          ),
-                        ],
+                      Text(
+                        l10n.plannerLoginSyncTitle,
+                        style: Theme.of(context)
+                            .textTheme
+                            .titleMedium
+                            ?.copyWith(fontWeight: FontWeight.w700),
                       ),
                       const SizedBox(height: 8),
-                      Text(l10n.plannerDeadlineSortHelp),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 12),
-                if (_saveFeedback != null) ...[
-                  FeedbackText(feedback: _saveFeedback!),
-                  const SizedBox(height: 12),
-                ],
-                FilledButton(
-                  onPressed: _saving ? null : _submitSettings,
-                  child: Text(
-                    _saving ? l10n.commonSaving : l10n.plannerSaveSettings,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-        const SizedBox(height: 16),
-        if (widget.debugLogController != null)
-          DebugLogCard(
-            controller: widget.debugLogController!,
-            title: l10n.debugLogTitle,
-            summary: l10n.plannerDebugSummary(
-              widget.localDraftCount,
-              widget.localCourseCount,
-            ),
-            onCopyLogs: widget.onCopyLogs,
-            onPing: widget.onPing ?? () => pingBackend(widget.apiBaseUrl),
-          )
-        else
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    l10n.debugLogTitle,
-                    style: Theme.of(context)
-                        .textTheme
-                        .titleMedium
-                        ?.copyWith(fontWeight: FontWeight.w700),
-                  ),
-                  const SizedBox(height: 8),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          l10n.plannerDebugSummary(
-                            widget.localDraftCount,
-                            widget.localCourseCount,
+                      if (!_isAuthenticated) ...[
+                        Text(l10n.plannerLoginSyncHelp),
+                        const SizedBox(height: 12),
+                        AuthHub(
+                          onLogin: widget.onLogin,
+                          onCasdoorLogin: widget.onCasdoorLogin,
+                          casdoorOrgLoginUrl: widget.casdoorOrgLoginUrl,
+                          apiBaseUrl: widget.apiBaseUrl,
+                          localFolderOption: widget.localFolderOption,
+                        ),
+                      ] else ...[
+                        Text(
+                          l10n.plannerSignedInAs(
+                            widget.profile?['email']?.toString() ??
+                                widget.profile?['username']?.toString() ??
+                                l10n.commonUser,
                           ),
                         ),
-                      ),
-                      TextButton.icon(
-                        onPressed: widget.onCopyLogs,
-                        icon: const Icon(Icons.copy_all_outlined),
-                        label: Text(l10n.debugCopyLogs),
-                      ),
+                        const SizedBox(height: 12),
+                        Wrap(
+                          spacing: 10,
+                          runSpacing: 10,
+                          children: [
+                            FilledButton.icon(
+                              onPressed: () => _runMaintenanceAction(
+                                () => widget.onSyncLocalData(announce: false),
+                              ),
+                              icon: const Icon(Icons.cloud_upload_outlined),
+                              label: Text(l10n.settingsPushLocalCloud),
+                            ),
+                            OutlinedButton.icon(
+                              onPressed: () =>
+                                  _runMaintenanceAction(widget.onPullCloudData),
+                              icon: const Icon(
+                                Icons.download_for_offline_outlined,
+                              ),
+                              label: Text(l10n.settingsPullCloudLocal),
+                            ),
+                            OutlinedButton.icon(
+                              icon: const Icon(Icons.account_circle_outlined),
+                              onPressed:
+                                  _uploadingAvatar ? null : _handleAvatarUpload,
+                              label: Text(l10n.settingsChangeAvatar),
+                            ),
+                            OutlinedButton(
+                              onPressed: widget.onLogout,
+                              child: Text(l10n.settingsSignOut),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 16),
+                        _ConnectedAccountsSection(
+                          onBindCasdoor: widget.onBindCasdoor,
+                          onUnlinkCasdoor: widget.onUnlinkCasdoor,
+                          casdoorLinked:
+                              widget.settings?['casdoor_linked'] == true,
+                          casdoorOrgLoginUrl: widget.casdoorOrgLoginUrl,
+                        ),
+                      ],
                     ],
                   ),
-                  const SizedBox(height: 12),
-                  SizedBox(
-                    height: 260,
-                    child: widget.uiLogs.isEmpty
-                        ? Center(child: Text(l10n.debugNoLogs))
-                        : ListView.builder(
-                            padding: EdgeInsets.zero,
-                            itemCount: widget.uiLogs.length,
-                            itemBuilder: (context, index) => Padding(
-                              padding: const EdgeInsets.only(bottom: 4),
-                              child: SelectableText(
-                                widget.uiLogs[index],
-                                style: Theme.of(context)
-                                    .textTheme
-                                    .bodySmall
-                                    ?.copyWith(fontFamily: 'monospace'),
-                              ),
-                            ),
+                ),
+              ),
+            const SizedBox(height: 12),
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      l10n.plannerPreferencesTitle,
+                      style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                            fontWeight: FontWeight.w700,
                           ),
-                  ),
+                    ),
+                    const SizedBox(height: 12),
+                    AppPreferencesCard(
+                      editorMode: _editorMode == 'P' ? 'P' : 'G',
+                      themePreset: _themePreset,
+                      themeMode: _themeMode,
+                      apiBaseController: _apiBaseController,
+                      isAuthenticated: _isAuthenticated,
+                      onEditorModeChanged: (v) =>
+                          setState(() => _editorMode = v),
+                      onThemePresetChanged: (v) =>
+                          setState(() => _themePreset = v),
+                      onThemeModeChanged: (v) => setState(() => _themeMode = v),
+                      currentLocale: widget.currentLocale,
+                      onLocaleChanged: widget.onSetLocale == null
+                          ? null
+                          : (v) => widget.onSetLocale!(v),
+                      onReplayTour: widget.onReplayTour,
+                      offlineMode: widget.onOfflineModeChanged == null
+                          ? null
+                          : widget.localSettings['offline_mode'] == true,
+                      onOfflineModeChanged: widget.onOfflineModeChanged == null
+                          ? null
+                          : (value) {
+                              widget.onOfflineModeChanged!(value);
+                            },
+                    ),
+                    const SizedBox(height: 12),
+                    if (_saveFeedback != null) ...[
+                      FeedbackText(feedback: _saveFeedback!),
+                      const SizedBox(height: 12),
+                    ],
+                    FilledButton(
+                      onPressed: _saving ? null : _submitSettings,
+                      child: Text(
+                        _saving ? l10n.commonSaving : l10n.plannerSaveSettings,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 16),
+            if (!folder)
+              LocalArchiveActions(
+                onExport: widget.onExportLocalData,
+                onRestore: widget.onRestoreFromLocalImport,
+              ),
+            Card(
+              child: Column(
+                children: [
+                  if (_isAuthenticated)
+                    ListTile(
+                      leading: const Icon(Icons.delete_outline),
+                      title: Text(
+                        folder
+                            ? l10n.settingsRecycleBinTitle
+                            : l10n.settingsCloudRecycleBin,
+                      ),
+                      trailing: Text('${widget.deletedNotes.length}'),
+                      onTap: _openRecycleBinDialog,
+                    ),
+                  if (widget.onOpenLocalRecycleBin != null)
+                    ListTile(
+                      leading: const Icon(Icons.restore_from_trash_outlined),
+                      title: Text(
+                        l10n.settingsLocalRecycleCount(
+                          widget.localTrashedDraftCount +
+                              widget.localTrashedCourseCount,
+                        ),
+                      ),
+                      onTap: widget.onOpenLocalRecycleBin,
+                    ),
                 ],
               ),
             ),
-          ),
-      ],
+            DeveloperMenu(
+              courseSyncBuilder: widget.courseSyncBuilder,
+              githubSyncCardBuilder: widget.githubSyncCardBuilder,
+              onRestoreTemplateCourses:
+                  _isAdmin && !folder ? widget.onRestoreTemplateCourses : null,
+              children: [
+                if (widget.onSaveMcpSkill != null)
+                  Card(
+                    child: Padding(
+                      padding: const EdgeInsets.all(16),
+                      child: McpSkillSection(
+                        initialContent:
+                            widget.settings?['mcp_skill_md']?.toString() ?? '',
+                        onSave: widget.onSaveMcpSkill!,
+                      ),
+                    ),
+                  ),
+                if (widget.debugLogController != null)
+                  DebugLogCard(
+                    controller: widget.debugLogController!,
+                    title: l10n.debugLogTitle,
+                    summary: l10n.plannerDebugSummary(
+                      widget.localDraftCount,
+                      widget.localCourseCount,
+                    ),
+                    onCopyLogs: widget.onCopyLogs,
+                    onPing:
+                        widget.onPing ?? () => pingBackend(widget.apiBaseUrl),
+                  ),
+                if (!folder) ...[
+                  ListTile(
+                    leading: const Icon(Icons.cached),
+                    title: Text(l10n.settingsClearLocalCache),
+                    subtitle: Text(l10n.settingsClearLocalCacheSubtitle),
+                    onTap: () =>
+                        _runMaintenanceAction(widget.onClearLocalCache),
+                  ),
+                  ListTile(
+                    leading: const Icon(Icons.delete_forever_outlined),
+                    title: Text(l10n.settingsRemoveLocalData),
+                    onTap: () async {
+                      if (await _confirm(
+                        l10n.settingsRemoveLocalData,
+                        context.words(
+                          'Permanently delete local notes, courses and their recycle bin? Export an archive first to keep a copy.',
+                          '确认永久移除本机笔记、课程和回收站内容？如需备份，请先导出本地数据。',
+                        ),
+                      )) {
+                        await _runMaintenanceAction(widget.onClearLocalData);
+                      }
+                    },
+                  ),
+                ],
+              ],
+            ),
+            if (!folder)
+              _StorageUsageSection(
+                backendHost: _hostOf(
+                  widget.apiBaseUrl ?? widget.localSettings['api_base_url'],
+                ),
+                onProbeStorageArch: widget.onProbeStorageArch,
+              ),
+          ],
+        ),
+      ),
     );
   }
 }
@@ -799,41 +727,6 @@ class _StorageUsageSectionState extends State<_StorageUsageSection> {
   }
 }
 
-class _StatChip extends StatelessWidget {
-  const _StatChip({required this.label, required this.value});
-
-  final String label;
-  final String value;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      constraints: const BoxConstraints(minWidth: 180),
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-      decoration: BoxDecoration(
-        color: Theme.of(context).colorScheme.surfaceVariant,
-        borderRadius: BorderRadius.circular(18),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(label, style: Theme.of(context).textTheme.labelLarge),
-          const SizedBox(height: 4),
-          Text(
-            value,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: Theme.of(context)
-                .textTheme
-                .titleMedium
-                ?.copyWith(fontWeight: FontWeight.w700),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
 // _ConnectedAccountsSection (planner copy) — Casdoor is now the only
 // connected-account row; per-provider Google / GitHub bindings were
 // retired in favor of letting Casdoor itself proxy those identities
@@ -874,10 +767,9 @@ class _ConnectedAccountsSectionState extends State<_ConnectedAccountsSection> {
       children: [
         Text(
           l10n.connectedAccountsTitle,
-          style: Theme.of(context)
-              .textTheme
-              .labelLarge
-              ?.copyWith(fontWeight: FontWeight.w700),
+          style: Theme.of(
+            context,
+          ).textTheme.labelLarge?.copyWith(fontWeight: FontWeight.w700),
         ),
         const SizedBox(height: 8),
         if (!shadowMode) _buildCasdoorRow(context),
@@ -907,44 +799,33 @@ class _ConnectedAccountsSectionState extends State<_ConnectedAccountsSection> {
   Widget _buildCasdoorRow(BuildContext context) {
     final l10n = AppLocalizations.of(context);
     final linked = widget.casdoorLinked;
-    return ListTile(
-      leading: const Icon(Icons.shield_outlined),
-      title: Text(l10n.connectedAccountsCasdoorSso),
-      subtitle: Text(
-        linked ? l10n.connectedAccountsLinked : l10n.connectedAccountsNotLinked,
-      ),
-      dense: true,
-      trailing: linked
-          ? Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (widget.onBindCasdoor != null)
-                  TextButton(
-                    onPressed: widget.onBindCasdoor,
-                    child: Text(l10n.connectedAccountsSwitch),
-                  ),
-                TextButton(
-                  onPressed: widget.onUnlinkCasdoor == null
-                      ? null
-                      : () async {
-                          try {
-                            await widget.onUnlinkCasdoor!();
-                          } catch (_) {}
-                          if (mounted) setState(() {});
-                        },
-                  child: Text(
-                    l10n.connectedAccountsUnlink,
-                    style: TextStyle(
-                      color: Theme.of(context).colorScheme.error,
-                    ),
-                  ),
-                ),
-              ],
-            )
-          : TextButton(
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          '${l10n.connectedAccountsCasdoorSso} · ${linked ? l10n.connectedAccountsLinked : l10n.connectedAccountsNotLinked}',
+        ),
+        Wrap(
+          children: [
+            TextButton(
               onPressed: widget.onBindCasdoor,
-              child: Text(l10n.connectedAccountsLinkCasdoor),
+              child: Text(
+                linked
+                    ? l10n.connectedAccountsSwitch
+                    : l10n.connectedAccountsLinkCasdoor,
+              ),
             ),
+            if (linked)
+              TextButton(
+                onPressed: widget.onUnlinkCasdoor,
+                child: Text(
+                  l10n.connectedAccountsUnlink,
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
+              ),
+          ],
+        ),
+      ],
     );
   }
 }

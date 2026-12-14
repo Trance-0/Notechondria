@@ -12,16 +12,25 @@
 library;
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:js_interop';
 import 'dart:typed_data';
 
+import 'package:flutter/painting.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:notechondria_shared/src/local_folder/change_channel_web.dart';
+import 'package:notechondria_shared/src/local_folder/folder_archive_bridge.dart';
 import 'package:notechondria_shared/src/local_folder/folder_fs.dart';
 import 'package:notechondria_shared/src/local_folder/folder_fs_web.dart';
 import 'package:notechondria_shared/src/local_folder/folder_lock.dart';
 import 'package:notechondria_shared/src/local_folder/folder_lock_web.dart';
+import 'package:notechondria_shared/src/local_folder/folder_layout.dart';
+import 'package:notechondria_shared/src/local_folder/handlers/attachments.dart';
+import 'package:notechondria_shared/src/utils/folder_aware_image.dart';
 import 'package:web/web.dart' as web;
+
+import 'local_folder/backend_harness.dart';
+import 'local_folder/folder_fixtures.dart';
 
 var _serial = 0;
 String _name(String what) =>
@@ -161,6 +170,73 @@ void main() {
   group('OPFS FolderFs (folder_fs_web.dart through the 8.3 hook)', () {
     test('the hook is compiled in for this run', () {
       expect(kLocalFolderOpfsTestHook, isTrue);
+    });
+
+    test('browser canonicalizes NFC and NFD when choosing an attachment path',
+        () {
+      expect(sanitizeFileName('e\u0301.png'), 'é.png');
+      expect(uniqueFileName('é.png', {'E\u0301.PNG'}), 'é-2.png');
+    });
+
+    testWidgets('OPFS serves attachment, cover and avatar through FolderImage',
+        (tester) async {
+      await tester.runAsync(() async {
+        final fs = await openOpfsTestFolder(_name('media'));
+        for (final file in initialFolderFiles(
+            folderId: kTestFolderId,
+            appVersion: 'test',
+            now: DateTime.utc(2026))) {
+          await fs.writeText(file.path, file.text);
+        }
+        final c = await folderController(fs);
+        final note = await createNote(c);
+        final png = base64Decode(
+            'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==');
+        final path = '/notes/${note['id']}';
+        for (final (method, endpoint, field, key) in [
+          ('POST', '$path/attachments/', 'file', 'url'),
+          ('POST', '$path/cover/', 'cover', 'cover_image_url'),
+          ('PATCH', '/settings/', 'avatar', 'image_url'),
+        ]) {
+          final response = await callMultipart(c, method, endpoint,
+              files: {field: ('$field.png', png)});
+          expect(response.statusCode, anyOf(200, 201), reason: response.body);
+          final url = mapOf(response)[key] as String;
+          expect(await fs.readBytes(folderPathForUrl(url)!), png);
+          final stream =
+              FolderImage(url, folder: c).resolve(ImageConfiguration.empty);
+          final loaded = Completer<ImageInfo>();
+          final listener = ImageStreamListener(
+              (info, _) => loaded.complete(info),
+              onError: (error, stack) => loaded.completeError(error, stack));
+          stream.addListener(listener);
+          try {
+            final image =
+                await loaded.future.timeout(const Duration(seconds: 10));
+            expect((image.image.width, image.image.height), (1, 1));
+            image.dispose();
+          } finally {
+            stream.removeListener(listener);
+          }
+        }
+      });
+    });
+
+    test('a local archive round trip restores OPFS bytes with a new identity', () async {
+      final fs = await openOpfsTestFolder(_name('source'));
+      final target = await openOpfsTestFolder(_name('restore'));
+      for (final file in initialFolderFiles(
+          folderId: kTestFolderId, appVersion: 'test', now: DateTime.utc(2026))) {
+        await fs.writeText(file.path, file.text);
+      }
+      final c = await folderController(fs);
+      final note = await createNote(c, title: 'Portable', content: 'Same body');
+      final path = noteBodyPath(uuidHex(note['uuid'] as String));
+      final restored = await importFolderArchive(target, await writeFolderArchive(c),
+          archiveName: 'library.nchron', locks: c.locks, appVersion: 'test', now: DateTime.utc(2026));
+      expect(restored!.manifest!.folderId, isNot(kTestFolderId));
+      expect(restored.manifest!.restoredFromFolderId, kTestFolderId);
+      expect(await target.readBytes(path), await fs.readBytes(path));
     });
 
     test('reads, writes, lists, stats, and removes', () async {

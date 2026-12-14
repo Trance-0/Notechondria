@@ -4,6 +4,9 @@ part of notechondria_frontend;
 class _NoteEditorDialog extends StatefulWidget {
   const _NoteEditorDialog({
     required this.note,
+    required this.library,
+    required this.creating,
+    required this.inFolder,
     required this.courses,
     required this.editorMode,
     required this.onSave,
@@ -17,6 +20,9 @@ class _NoteEditorDialog extends StatefulWidget {
   });
 
   final Map<String, dynamic> note;
+  final KnowledgeLibrary library;
+  final bool creating;
+  final bool inFolder;
   final List<Map<String, dynamic>> courses;
   final String editorMode;
   final Future<Map<String, dynamic>> Function(
@@ -54,7 +60,11 @@ class _NoteEditorDialogState extends State<_NoteEditorDialog> {
   DateTime? _lastVersionSnapshotAt;
   String? _saveError;
   bool _dirty = false;
-  bool _saving = false;
+  int _revision = 0;
+  Future<void>? _pendingSave;
+  bool _closing = false;
+  bool _pickingAttachment = false;
+  List<String>? _liveBlocks;
   late Map<String, dynamic> _note;
   late Map<String, dynamic> _metadata;
   late String _editorMode;
@@ -68,24 +78,47 @@ class _NoteEditorDialogState extends State<_NoteEditorDialog> {
   TextEditingController? _liveParagraphController;
   final FocusNode _liveParagraphFocusNode = FocusNode();
 
+  Map<String, dynamic> _noteMetadata(Map<String, dynamic> note) {
+    final result = _decodeNoteMetadata(note['metadata_json']?.toString() ?? '');
+    for (final key in [
+      'description',
+      'custom_meta',
+      'is_public',
+      'course_id',
+    ]) {
+      if (note.containsKey(key)) result[key] = note[key];
+    }
+    if (note.containsKey('course')) {
+      result['course_id'] = (note['course'] as Map?)?['id'];
+    }
+    return result;
+  }
+
   @override
   void initState() {
     super.initState();
     _note = Map<String, dynamic>.from(widget.note);
-    _metadata = _decodeNoteMetadata(_note['metadata_json']?.toString() ?? '');
+    _metadata = _noteMetadata(_note);
     _titleController = TextEditingController(
       text: _note['title']?.toString() ?? 'Untitled note',
     );
     _bodyController = _MarkdownHighlightingController(
-      text: _bodyWithoutTitle(_note['content']?.toString() ?? ''),
+      text: _bodyWithoutTitle(
+        _note['content']?.toString() ?? _noteToMarkdown(_note),
+        title: _titleController.text,
+      ),
     );
     final noteEditorMode = _note['editor_mode']?.toString() ?? '';
     _editorMode =
         noteEditorMode.isNotEmpty ? noteEditorMode : widget.editorMode;
     // Fall back to live markdown if the note was saved as block editor.
     if (_editorMode == 'B') _editorMode = 'G';
-    _titleController.addListener(_handleChanged);
-    _bodyController.addListener(_handleChanged);
+    if (widget.creating) {
+      _titleController.selection = TextSelection(
+        baseOffset: 0,
+        extentOffset: _titleController.text.length,
+      );
+    }
     // When the paragraph being edited inline loses focus, commit its contents
     // back into _bodyController and swap it back to a rendered preview.
     _liveParagraphFocusNode.addListener(_handleLiveParagraphFocusChange);
@@ -236,161 +269,181 @@ class _NoteEditorDialogState extends State<_NoteEditorDialog> {
     return blocks;
   }
 
-  /// Rewrites [_bodyController] from the paragraph list, joining with double
-  /// newlines so the markdown parser keeps treating each entry as its own
-  /// block.
-  void _updateBodyFromParagraphs(List<String> paragraphs) {
-    final next = paragraphs.join('\n\n');
-    if (_bodyController.text != next) {
-      _bodyController.text = next;
-    }
+  /// Keep the active block stable until focus moves. Re-parsing an empty
+  /// insertion while typing would drop it and overwrite the following block.
+  String get _currentBody {
+    final index = _liveEditingParagraphIndex;
+    final blocks = _liveBlocks;
+    if (index == null || blocks == null) return _bodyController.text;
+    final text = _liveParagraphController!.text;
+    if (text == blocks[index]) return _bodyController.text;
+    return ([...blocks]..[index] = text).join('\n\n');
   }
 
-  /// Swaps paragraph [index] into edit mode, seeding a fresh controller with
-  /// its raw markdown source and requesting focus on the next frame so the
-  /// caret lands inside the newly materialized TextField.
-  void _beginEditingLiveParagraph(int index) {
-    final paragraphs = _liveParagraphs();
-    if (index < 0 || index >= paragraphs.length) return;
-    _liveParagraphController?.dispose();
-    _liveParagraphController = TextEditingController(text: paragraphs[index]);
+  void _beginEditingLiveParagraph(int index, {bool insert = false}) {
+    _commitEditingLiveParagraph();
+    final blocks = [..._liveParagraphs()];
+    if (insert) {
+      index = index.clamp(0, blocks.length);
+      if (blocks.length == 1 && blocks.first.isEmpty) {
+        index = 0;
+      } else {
+        blocks.insert(index, '');
+      }
+    }
+    if (index < 0 || index >= blocks.length) return;
+    _liveParagraphController = TextEditingController(text: blocks[index]);
     setState(() {
+      _liveBlocks = blocks;
       _liveEditingParagraphIndex = index;
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _liveParagraphFocusNode.requestFocus();
+      if (mounted && _liveEditingParagraphIndex != null) {
+        _liveParagraphFocusNode.requestFocus();
+      }
     });
   }
 
-  /// Commits the in-progress paragraph edit back into the master body and
-  /// clears the transient edit controller. Called when focus leaves the
-  /// inline editor or the user taps somewhere else.
   void _commitEditingLiveParagraph() {
-    final index = _liveEditingParagraphIndex;
     final controller = _liveParagraphController;
-    if (index == null || controller == null) return;
-    final paragraphs = [..._liveParagraphs()];
-    if (index >= 0 && index < paragraphs.length) {
-      paragraphs[index] = controller.text;
-    }
-    // Drop trailing empty paragraphs so we don't keep accumulating phantom
-    // blocks every time the user cancels an insertion.
-    while (paragraphs.length > 1 && paragraphs.last.trim().isEmpty) {
-      paragraphs.removeLast();
-    }
-    _updateBodyFromParagraphs(paragraphs);
-    controller.dispose();
-    _liveParagraphController = null;
+    if (controller == null) return;
+    _bodyController.text = _currentBody;
     setState(() {
+      _liveBlocks = null;
       _liveEditingParagraphIndex = null;
+      _liveParagraphController = null;
     });
+    // The departing TextField still owns the controller this frame.
+    WidgetsBinding.instance.addPostFrameCallback((_) => controller.dispose());
   }
 
   void _handleLiveParagraphFocusChange() {
-    if (!_liveParagraphFocusNode.hasFocus) {
+    if (mounted && !_liveParagraphFocusNode.hasFocus) {
       _commitEditingLiveParagraph();
     }
-  }
-
-  /// Inserts an empty paragraph at [index] and immediately enters edit mode on
-  /// it so the user can start typing.
-  void _insertLiveParagraph(int index) {
-    // Flush any pending edit first so we don't clobber the user's in-progress
-    // paragraph.
-    if (_liveEditingParagraphIndex != null) {
-      _commitEditingLiveParagraph();
-    }
-    final paragraphs = [..._liveParagraphs()];
-    final clamped = index.clamp(0, paragraphs.length);
-    paragraphs.insert(clamped, '');
-    _updateBodyFromParagraphs(paragraphs);
-    _beginEditingLiveParagraph(clamped);
   }
 
   void _handleChanged() {
+    _revision++;
+    final wasDirty = _dirty;
     _dirty = true;
     _autosaveTimer?.cancel();
-    _autosaveTimer = Timer(const Duration(seconds: 10), () {
-      _save(reason: 'autosave');
+    _autosaveTimer = Timer(const Duration(seconds: 3), () {
+      unawaited(_save(reason: 'autosave'));
     });
-    setState(() {});
+    if (!wasDirty) setState(() {});
   }
 
+  /// Back and Save wait for an in-flight autosave, then flush edits typed
+  /// during that request. A failed write keeps the editor open for retry.
   Future<void> _save({String reason = 'manual'}) async {
-    if (_saving) {
-      return;
+    while (_pendingSave != null) {
+      await _pendingSave;
     }
+    if (!mounted || !_dirty) return;
+    _autosaveTimer?.cancel();
+    final save = _writeRevision(reason);
     setState(() {
-      _saving = true;
-      _saveError = null;
+      _pendingSave = save;
     });
     try {
-      final autosaveLabel = _autosaveSnapshotReason();
-      final updated = await widget.onSave(
-        _note['id'] as int,
-        {
-          'title': _titleController.text.trim().isEmpty
-              ? 'Untitled note'
-              : _titleController.text.trim(),
-          'description': _metadata['description'] ?? '',
-          'course_id': _metadata['course_id'],
-          'is_public': _metadata['is_public'] == true,
-          'content':
-              _composeMarkdown(_titleController.text, _bodyController.text),
-          'metadata_json': jsonEncode(
-            // `custom_meta` lives on its own column on the backend.
-            // Stripping it from the system metadata blob avoids
-            // double-storing the same key/value pairs.
-            Map<String, dynamic>.from(_metadata)..remove('custom_meta'),
-          ),
-          'custom_meta': _metadata['custom_meta']?.toString() ?? '',
-          'editor_mode': _editorMode,
-        },
-      );
-      _note = updated;
-      _editorMode = updated['editor_mode']?.toString() ?? _editorMode;
-      _dirty = false;
-      _lastSavedAt = DateTime.now();
-      widget.onLogEvent(
-        source: 'Editor.UI/editor.save',
-        message: 'Note saved from editor: Editor.UI/editor.save \u2014 '
-            '\'${_note['title']?.toString() ?? 'Untitled note'}\' persisted via $reason.',
-        level: DebugLogLevel.info,
-      );
-      if (reason == 'autosave' && autosaveLabel != null) {
-        await widget.onSnapshot(_note['id'] as int, reason: autosaveLabel);
-        _lastVersionSnapshotAt = DateTime.now();
-      }
-    } catch (error) {
-      _saveError = error.toString().replaceFirst('Exception: ', '');
-    }
-    if (mounted) {
-      setState(() {
-        _saving = false;
-      });
+      await save;
+    } finally {
+      _pendingSave = null;
+      if (mounted) setState(() {});
     }
   }
 
-  Future<void> _openDetails() async {
-    widget.onLogEvent(
-      source: 'Editor.UI/editor.metadata',
-      message: 'Note metadata dialog opened: Editor.UI/editor.metadata \u2014 '
-          'user requested metadata edit from the editor toolbar.',
-      level: DebugLogLevel.info,
-    );
-    final noteId = _note['id'] as int? ?? -1;
+  Future<void> _writeRevision(String reason) async {
+    final revision = _revision;
+    final title = _titleController.text.trim().isEmpty
+        ? AppLocalizations.of(context).noteUntitled
+        : _titleController.text.trim();
+    final original = _note;
+    _saveError = null;
+    try {
+      final updated = await widget.onSave(_note['id'] as int, {
+        'title': title,
+        'description': _metadata['description'] ?? '',
+        'course_id': _metadata['course_id'],
+        'is_public': _metadata['is_public'] == true,
+        'content': _composeMarkdown(title, _currentBody),
+        'metadata_json': jsonEncode({..._metadata}..remove('custom_meta')),
+        'custom_meta': _metadata['custom_meta']?.toString() ?? '',
+        'editor_mode': _editorMode,
+      });
+      if (!mounted) return;
+      _note = updated;
+      _dirty = revision != _revision;
+      _lastSavedAt = DateTime.now();
+      if (original['id'] != updated['id']) {
+        // A disconnected save creates a separate rescue draft. The
+        // original still exists, so keep its bookmark and history intact.
+        _metadata = {..._noteMetadata(updated), ..._metadata};
+        showCopyableSnackBar(
+          context,
+          AppLocalizations.of(context).feedLocalDraftBadge,
+        );
+      } else {
+        unawaited(widget.library.replaceNote(original, updated));
+      }
+      if (reason == 'autosave') {
+        final label = _autosaveSnapshotReason();
+        if (label != null) await _snapshot(label);
+      }
+    } catch (error) {
+      _saveError =
+          'Note not saved: Editor.UI/editor.save — ${describeRequestFailure(error)}.';
+    }
+  }
+
+  Future<void> _snapshot(String reason) async {
+    if ((_note['id'] as int) < 0) return;
+    try {
+      await widget.onSnapshot(_note['id'] as int, reason: reason);
+      _lastVersionSnapshotAt = DateTime.now();
+    } catch (error) {
+      widget.onLogEvent(
+        source: 'Editor.Sync.Notes/snapshot',
+        message:
+            'Version not saved: Editor.Sync.Notes/snapshot — ${describeRequestFailure(error)}.',
+        level: DebugLogLevel.warning,
+      );
+    }
+  }
+
+  Future<void> _close() async {
+    if (_closing || _pickingAttachment) return;
+    setState(() => _closing = true);
+    FocusManager.instance.primaryFocus?.unfocus();
+    _commitEditingLiveParagraph();
+    _autosaveTimer?.cancel();
+    await _save(reason: 'close');
+    if (!mounted) return;
+    if (_dirty || _saveError != null) {
+      setState(() => _closing = false);
+      return;
+    }
+    if (_revision > 0) await _snapshot('quit');
+    if (mounted) Navigator.of(context).pop();
+  }
+
+  Future<void> _openDetails({bool history = false}) async {
+    _commitEditingLiveParagraph();
+    await _save(reason: 'details');
+    if (!mounted || _dirty || _closing) return;
+    final noteId = _note['id'] as int;
     final result = await showDialog<Map<String, dynamic>>(
       context: context,
+      barrierDismissible: false,
       builder: (context) => _NoteMetadataDialog(
         note: _note,
         courses: widget.courses,
         metadata: _metadata,
-        allowPublicToggle: noteId > 0,
+        showHistory: history,
+        allowPublicToggle: noteId > 0 && !widget.inFolder,
         onGetHistory: widget.onGetHistory,
         onRestoreVersion: widget.onRestoreVersion,
-        // Cover-image callbacks are only valid for synced notes (id > 0).
-        // Local drafts get null callbacks so the dialog hides the
-        // upload row and shows the read-only barcode preview.
         onUploadCover: (noteId > 0 && widget.onUploadCover != null)
             ? (file) => widget.onUploadCover!(noteId, file)
             : null,
@@ -399,94 +452,49 @@ class _NoteEditorDialogState extends State<_NoteEditorDialog> {
             : null,
       ),
     );
-    if (result == null) {
-      return;
-    }
-    final restoredRaw = result['restored_note'];
-    if (restoredRaw is Map) {
-      final restored = Map<String, dynamic>.from(restoredRaw);
-      final restoredMetadata =
-          _decodeNoteMetadata(restored['metadata_json']?.toString() ?? '');
-      _autosaveTimer?.cancel();
+    if (result == null || !mounted) return;
+    final restored = result['restored_note'];
+    if (restored is Map<String, dynamic>) {
+      unawaited(widget.library.replaceNote(_note, restored));
       setState(() {
         _note = restored;
-        _metadata = restoredMetadata;
+        _metadata = _noteMetadata(restored);
         _editorMode = restored['editor_mode']?.toString() ?? _editorMode;
-        _titleController.text =
-            restored['title']?.toString() ?? 'Untitled note';
-        _bodyController.text =
-            _bodyWithoutTitle(restored['content']?.toString() ?? '');
-        _dirty = false;
-        _saveError = null;
+        _titleController.text = restored['title']?.toString() ?? '';
+        _bodyController.text = _bodyWithoutTitle(
+          restored['content']?.toString() ?? '',
+          title: _titleController.text,
+        );
         _lastSavedAt = DateTime.now();
       });
       return;
     }
-    final metadata =
-        Map<String, dynamic>.from(result['metadata'] as Map? ?? result);
-    setState(() {
-      _metadata = metadata;
-    });
+    _metadata.addAll(result);
+    _handleChanged();
     await _save(reason: 'metadata');
   }
 
   String? _autosaveSnapshotReason() {
-    final now = DateTime.now();
     final last = _lastVersionSnapshotAt;
-    if (last == null || now.difference(last) >= const Duration(hours: 1)) {
-      _lastVersionSnapshotAt = now;
-      return 'autosave_1h';
-    }
-    if (now.difference(last) >= const Duration(minutes: 10)) {
-      _lastVersionSnapshotAt = now;
-      return 'autosave_10m';
-    }
-    if (now.difference(last) >= const Duration(minutes: 1)) {
-      _lastVersionSnapshotAt = now;
-      return 'autosave_1m';
-    }
+    if (last == null) return 'autosave_1h';
+    final elapsed = DateTime.now().difference(last);
+    if (elapsed.inHours >= 1) return 'autosave_1h';
+    if (elapsed.inMinutes >= 10) return 'autosave_10m';
+    if (elapsed.inMinutes >= 1) return 'autosave_1m';
     return null;
   }
 
   void _setEditorMode(String mode) {
     if (_editorMode == mode) return;
-    setState(() {
-      _editorMode = mode;
-    });
-    widget.onLogEvent(
-      source: 'Editor.UI/editor.mode',
-      message: 'Editor mode switched: Editor.UI/editor.mode \u2014 '
-          'active mode set to $mode.',
-      level: DebugLogLevel.info,
-    );
+    _commitEditingLiveParagraph();
+    setState(() => _editorMode = mode);
     _handleChanged();
-  }
-
-  // Attachment methods (`_pickAndUploadAttachment`,
-  // `_resolveStoreNoteUuid`, `_openAttachmentsList`,
-  // `_filenameFromUrl`, `_deleteLocalAttachment`, `_guessContentType`)
-  // live in `modules/note_editor_attachments.dart` as an extension
-  // on `_NoteEditorDialogState` so this file stays closer to the
-  // AGENTS.md \u00a71.5 1000-line cap.
-
-  /// Full-width live markdown editor. Emulates Typora-style inline rendering:
-  /// every paragraph renders as a `MarkdownBody` preview until the user taps
-  /// it, at which point that single paragraph swaps into a borderless
-  /// TextField for editing. Focus loss commits the change and swaps the
-  /// paragraph back to rendered form. Thin "+" buttons between paragraphs
-  /// insert empty blocks at the exact cursor position.
-  ///
-  /// Renders directly without an outer Card so horizontal padding is
-  /// limited to the inner scroll view's gutter — the dialog's own
-  /// 20px padding already provides enough breathing room.
-  Widget _buildLiveMarkdownEditor() {
-    return _buildInlineLiveMarkdownBody();
   }
 
   /// Builds the Typora-style stacked paragraph editor. Each paragraph is
   /// either a tap-to-edit preview or an active borderless TextField.
   Widget _buildInlineLiveMarkdownBody() {
-    final paragraphs = _liveParagraphs();
+    final paragraphs = _liveBlocks ?? _liveParagraphs();
     final editingIndex = _liveEditingParagraphIndex;
     return Scrollbar(
       controller: _previewScrollController,
@@ -500,7 +508,7 @@ class _NoteEditorDialogState extends State<_NoteEditorDialog> {
             _buildParagraphInsertSlot(0),
             for (var i = 0; i < paragraphs.length; i++) ...[
               if (editingIndex == i)
-                _buildInlineParagraphEditor(paragraphs[i])
+                _buildInlineParagraphEditor()
               else
                 _buildInlineParagraphPreview(i, paragraphs[i]),
               _buildParagraphInsertSlot(i + 1),
@@ -521,7 +529,7 @@ class _NoteEditorDialogState extends State<_NoteEditorDialog> {
         padding: const EdgeInsets.symmetric(vertical: 2, horizontal: 4),
         child: trimmed.isEmpty
             ? Text(
-                'Empty paragraph — click to edit',
+                AppLocalizations.of(context).noteWriteHint,
                 style: Theme.of(context).textTheme.bodySmall?.copyWith(
                       color: Theme.of(context).colorScheme.outline,
                       fontStyle: FontStyle.italic,
@@ -542,7 +550,7 @@ class _NoteEditorDialogState extends State<_NoteEditorDialog> {
 
   /// The active paragraph editor. Borderless TextField so it visually blends
   /// with the surrounding preview rows.
-  Widget _buildInlineParagraphEditor(String initialText) {
+  Widget _buildInlineParagraphEditor() {
     final controller = _liveParagraphController;
     if (controller == null) {
       // Shouldn't happen, but fall back to a stale preview if it does.
@@ -552,14 +560,15 @@ class _NoteEditorDialogState extends State<_NoteEditorDialog> {
       padding: const EdgeInsets.symmetric(vertical: 2, horizontal: 2),
       child: TextField(
         controller: controller,
+        onChanged: (_) => _handleChanged(),
         focusNode: _liveParagraphFocusNode,
         maxLines: null,
         autofocus: true,
         textAlignVertical: TextAlignVertical.top,
-        decoration: const InputDecoration(
+        decoration: InputDecoration(
           isDense: true,
           border: InputBorder.none,
-          hintText: 'Edit paragraph markdown...',
+          hintText: AppLocalizations.of(context).noteWriteHint,
         ),
       ),
     );
@@ -568,247 +577,242 @@ class _NoteEditorDialogState extends State<_NoteEditorDialog> {
   /// Thin hairline button sitting between paragraphs. Only visible on hover;
   /// clicking inserts an empty paragraph at that slot and focuses it.
   Widget _buildParagraphInsertSlot(int index) {
-    return _HoverInsertSlot(onTap: () => _insertLiveParagraph(index));
+    return _HoverInsertSlot(
+      onTap: () => _beginEditingLiveParagraph(index, insert: true),
+    );
+  }
+
+  Future<void> _pickAndUploadAttachment() async {
+    if (_pickingAttachment) return;
+    _commitEditingLiveParagraph();
+    setState(() => _pickingAttachment = true);
+    try {
+      await _addAttachment();
+    } catch (error) {
+      if (mounted) {
+        showCopyableSnackBar(
+          context,
+          'Attachment not saved: Editor.UI/editor.attachment — ${describeRequestFailure(error)}.',
+          isError: true,
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _pickingAttachment = false);
+    }
+  }
+
+  Widget _menu(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
+    final uuid = _note['uuid']?.toString() ?? '';
+    return PopupMenuButton<String>(
+      tooltip: l10n.noteMoreActions,
+      enabled: !_pickingAttachment,
+      onSelected: (value) {
+        switch (value) {
+          case 'meta':
+          case 'versions':
+            _openDetails(history: value == 'versions');
+          case 'link':
+            _copyNoteLink(context, uuid);
+          case 'attachments':
+            _commitEditingLiveParagraph();
+            _openAttachmentsList();
+          default:
+            _setEditorMode(value);
+        }
+      },
+      itemBuilder: (context) => [
+        PopupMenuItem(value: 'meta', child: Text(l10n.noteEditMeta)),
+        if ((_note['id'] as int) > 0)
+          PopupMenuItem(
+            value: 'versions',
+            child: Text(l10n.noteMetaVersionHistory),
+          ),
+        if (uuid.isNotEmpty)
+          PopupMenuItem(value: 'link', child: Text(l10n.noteCopyLink)),
+        PopupMenuItem(
+          value: 'attachments',
+          child: Text(l10n.noteViewAttachments),
+        ),
+        const PopupMenuDivider(),
+        CheckedPopupMenuItem(
+          value: 'P',
+          checked: _editorMode == 'P',
+          child: Text(l10n.noteSwitchPlainText),
+        ),
+        CheckedPopupMenuItem(
+          value: 'G',
+          checked: _editorMode == 'G',
+          child: Text(l10n.noteSwitchLiveMarkdown),
+        ),
+      ],
+    );
   }
 
   @override
   Widget build(BuildContext context) {
-    final outerL10n = AppLocalizations.of(context);
-    final isLiveMarkdown = _editorMode == 'G';
-    final specWarnings = _validateMarkdownSpec(_bodyController.text);
-    // Hoisted so it can be referenced both in the top bar LayoutBuilder
-    // and as the floating lower-left subtitle in the editor Stack below.
-    final saveStatus = _SaveStatus(
-      lastSavedAt: _lastSavedAt,
-      errorMessage: _saveError,
-      saving: _saving,
+    final l10n = AppLocalizations.of(context);
+    final live = _editorMode == 'G';
+    final warnings = _validateMarkdownSpec(_currentBody);
+    final keyboard = MediaQuery.viewInsetsOf(context).bottom > 0;
+    final bottom = Row(
+      children: [
+        IconButton(
+          onPressed: _pickingAttachment ? null : _pickAndUploadAttachment,
+          tooltip: l10n.noteAttachFile,
+          icon: _pickingAttachment
+              ? const SizedBox.square(
+                  dimension: 20,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : const Icon(Icons.attach_file),
+        ),
+        if (live)
+          IconButton(
+            tooltip: l10n.editorAddParagraph,
+            icon: const Icon(Icons.add),
+            onPressed: () => _beginEditingLiveParagraph(
+              (_liveEditingParagraphIndex ?? _liveParagraphs().length - 1) + 1,
+              insert: true,
+            ),
+          ),
+        if (warnings.isNotEmpty)
+          IconButton(
+            tooltip: warnings.join('\n'),
+            onPressed: () => showCopyableSnackBar(
+              context,
+              warnings.join('\n'),
+              isError: true,
+            ),
+            icon: const Icon(Icons.warning_amber_rounded),
+          ),
+        Expanded(
+          child: _SaveStatus(
+            lastSavedAt: _lastSavedAt,
+            local: KnowledgeLibrary.isDraft(_note),
+            dirty: _dirty,
+            saving: _pendingSave != null,
+          ),
+        ),
+        IconButton.filledTonal(
+          key: const Key('editor-save'),
+          tooltip: _saveError != null ? l10n.commonRetry : l10n.commonSave,
+          icon: Icon(_saveError == null ? Icons.save_outlined : Icons.refresh),
+          onPressed: _dirty && _pendingSave == null ? () => _save() : null,
+        ),
+      ],
     );
-    return Dialog.fullscreen(
-      child: SafeArea(
-        child: Column(
-          children: [
-            LayoutBuilder(builder: (context, constraints) {
-              final isNarrow = constraints.maxWidth < 600;
-              final l10n = AppLocalizations.of(context);
-              final titleField = TextField(
-                controller: _titleController,
-                style: Theme.of(context)
-                    .textTheme
-                    .headlineSmall
-                    ?.copyWith(fontWeight: FontWeight.w700),
-                decoration: InputDecoration(
-                    border: InputBorder.none, hintText: l10n.noteTitleHint),
-              );
-              final warningWidget = specWarnings.isNotEmpty
-                  ? Padding(
-                      padding: const EdgeInsets.only(top: 4, left: 2),
-                      child: Text(
-                        specWarnings.join(' \u2022 '),
-                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                              color: Theme.of(context).colorScheme.error,
-                              fontWeight: FontWeight.w600,
-                            ),
-                      ),
-                    )
-                  : null;
-              // Overflow menu: editor-mode picker, note-meta editor,
-              // and the attachments list. Replaces the standalone
-              // top-bar editor-mode dropdown and two-FAB column from
-              // 0.1.42; the title field now has the full top-bar
-              // width on desktop.
-              final hasAttachments = widget.onUploadAttachment != null;
-              final detailsButton = PopupMenuButton<String>(
-                tooltip: l10n.noteMoreActions,
-                icon: const Icon(Icons.more_horiz),
-                onSelected: (value) {
-                  switch (value) {
-                    case 'meta':
-                      _openDetails();
-                      break;
-                    case 'editor_plain':
-                      _setEditorMode('P');
-                      break;
-                    case 'editor_gfm':
-                      _setEditorMode('G');
-                      break;
-                    case 'attachments':
-                      _openAttachmentsList();
-                      break;
-                  }
-                },
-                itemBuilder: (context) => <PopupMenuEntry<String>>[
-                  PopupMenuItem<String>(
-                    value: 'meta',
-                    child: ListTile(
-                      dense: true,
-                      contentPadding: EdgeInsets.zero,
-                      leading: const Icon(Icons.tune),
-                      title: Text(l10n.noteEditMeta),
-                    ),
-                  ),
-                  const PopupMenuDivider(),
-                  CheckedPopupMenuItem<String>(
-                    value: 'editor_plain',
-                    checked: _editorMode == 'P',
-                    child: Text(l10n.noteSwitchPlainText),
-                  ),
-                  CheckedPopupMenuItem<String>(
-                    value: 'editor_gfm',
-                    checked: _editorMode == 'G',
-                    child: Text(l10n.noteSwitchLiveMarkdown),
-                  ),
-                  if (hasAttachments) const PopupMenuDivider(),
-                  if (hasAttachments)
-                    PopupMenuItem<String>(
-                      value: 'attachments',
-                      child: ListTile(
-                        dense: true,
-                        contentPadding: EdgeInsets.zero,
-                        leading: const Icon(Icons.attachment_outlined),
-                        title: Text(l10n.noteViewAttachments),
-                      ),
-                    ),
-                ],
-              );
-              final shareButton = _note['uuid'] != null
-                  ? IconButton(
-                      onPressed: () async {
-                        final uuid = _note['uuid'].toString();
-                        final base = Uri.base.removeFragment();
-                        final link = '$base#/notes/$uuid';
-                        await Clipboard.setData(ClipboardData(text: link));
-                        if (context.mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(content: Text(l10n.noteLinkCopied)),
-                          );
-                        }
-                      },
-                      icon: const Icon(Icons.link),
-                      tooltip: l10n.noteCopyLink,
-                    )
-                  : const SizedBox.shrink();
-              final closeButton = IconButton(
-                onPressed: () async {
-                  final nav = Navigator.of(context);
-                  _autosaveTimer?.cancel();
-                  if (_dirty) {
-                    await _save(reason: 'close');
-                    await widget.onSnapshot(_note['id'] as int, reason: 'quit');
-                  }
-                  widget.onLogEvent(
-                    source: 'Editor.UI/editor.close',
-                    message:
-                        'Note editor closed: Editor.UI/editor.close \u2014 '
-                        'dialog dismissed and focus returned to the learner view.',
-                    level: DebugLogLevel.info,
-                  );
-                  if (mounted) {
-                    nav.pop();
-                  }
-                },
-                icon: const Icon(Icons.close),
-              );
-
-              if (isNarrow) {
-                // Vertical layout: title on top, controls below.
-                return Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 8, 4, 4),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Row(
-                        children: [
-                          Expanded(child: titleField),
-                          shareButton,
-                          detailsButton,
-                          closeButton,
-                        ],
-                      ),
-                      if (warningWidget != null) warningWidget,
-                    ],
-                  ),
-                );
-              }
-
-              // Wide layout: single row. Editor-mode picker moved
-              // into the detailsButton popup so the title field can
-              // stretch across the whole bar.
-              return Padding(
-                padding: const EdgeInsets.fromLTRB(20, 12, 20, 12),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          titleField,
-                          if (warningWidget != null) warningWidget,
-                        ],
-                      ),
-                    ),
-                    shareButton,
-                    detailsButton,
-                    closeButton,
-                  ],
-                ),
-              );
-            }),
-            Expanded(
-              child: Padding(
-                padding: const EdgeInsets.all(20),
-                child: Stack(
-                  children: [
-                    isLiveMarkdown
-                        ? _buildLiveMarkdownEditor()
-                        : TextField(
-                            controller: _bodyController,
-                            maxLines: null,
-                            expands: true,
-                            textAlignVertical: TextAlignVertical.top,
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, result) {
+        if (!didPop) unawaited(_close());
+      },
+      child: Dialog.fullscreen(
+        child: CallbackShortcuts(
+          bindings: {
+            const SingleActivator(LogicalKeyboardKey.keyS, control: true): () =>
+                _save(),
+            const SingleActivator(LogicalKeyboardKey.keyS, meta: true): () =>
+                _save(),
+            const SingleActivator(LogicalKeyboardKey.escape): _close,
+          },
+          child: AbsorbPointer(
+            absorbing: _closing,
+            child: SafeArea(
+              child: Column(
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 4),
+                    child: Row(
+                      children: [
+                        BackButton(
+                          key: const Key('editor-close'),
+                          onPressed: _close,
+                        ),
+                        Expanded(
+                          child: TextField(
+                            key: const Key('editor-title'),
+                            controller: _titleController,
+                            autofocus: widget.creating,
+                            onChanged: (_) => _handleChanged(),
+                            textInputAction: TextInputAction.next,
+                            style: Theme.of(context)
+                                .textTheme
+                                .titleLarge
+                                ?.copyWith(fontWeight: FontWeight.w700),
                             decoration: InputDecoration(
-                              hintText: outerL10n.noteWriteHint,
                               border: InputBorder.none,
-                              alignLabelWithHint: true,
+                              hintText: l10n.noteTitleHint,
+                              isDense: true,
                             ),
                           ),
-                    if (widget.onUploadAttachment != null)
-                      Positioned(
-                        right: 12,
-                        bottom: 12,
-                        // Only the add-file FAB lives here now. The
-                        // companion "View attachments" sheet moved
-                        // into the top-bar "..." menu so the editor
-                        // canvas has just one floating control.
-                        child: FloatingActionButton.small(
-                          heroTag: 'editor-attach-file',
-                          onPressed: _pickAndUploadAttachment,
-                          tooltip: outerL10n.noteAttachFile,
-                          child: const Icon(Icons.attach_file),
                         ),
-                      ),
-                    Positioned(
-                      left: 8,
-                      bottom: 8,
-                      child: IgnorePointer(
-                        child: DefaultTextStyle(
-                          style:
-                              Theme.of(context).textTheme.bodySmall?.copyWith(
-                                        color: Theme.of(context)
-                                            .colorScheme
-                                            .onSurface
-                                            .withValues(alpha: 0.55),
-                                      ) ??
-                                  const TextStyle(),
-                          child: saveStatus,
+                        KnowledgeBookmarkButton(
+                          library: widget.library,
+                          note: _note,
+                        ),
+                        _menu(context),
+                      ],
+                    ),
+                  ),
+                  const Divider(height: 1),
+                  if (_saveError != null)
+                    Flexible(
+                      flex: 1,
+                      child: SingleChildScrollView(
+                        padding: const EdgeInsets.symmetric(horizontal: 14),
+                        child: FeedbackText(
+                          feedback: ActionFeedback(
+                            message: _saveError!,
+                            isError: true,
+                          ),
                         ),
                       ),
                     ),
-                  ],
-                ),
+                  Expanded(
+                    flex: 3,
+                    child: Center(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 860),
+                        child: Padding(
+                          padding: EdgeInsets.symmetric(
+                            horizontal: 16,
+                            vertical: keyboard ? 0 : 12,
+                          ),
+                          child: live
+                              ? _buildInlineLiveMarkdownBody()
+                              : TextField(
+                                  key: const Key('editor-body'),
+                                  controller: _bodyController,
+                                  onChanged: (_) => _handleChanged(),
+                                  maxLines: null,
+                                  expands: true,
+                                  textAlignVertical: TextAlignVertical.top,
+                                  style: Theme.of(
+                                    context,
+                                  ).textTheme.bodyLarge?.copyWith(height: 1.55),
+                                  decoration: InputDecoration(
+                                    hintText: l10n.noteWriteHint,
+                                    border: InputBorder.none,
+                                    alignLabelWithHint: true,
+                                  ),
+                                ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const Divider(height: 1),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 2,
+                    ),
+                    child: bottom,
+                  ),
+                ],
               ),
             ),
-          ],
+          ),
         ),
       ),
     );

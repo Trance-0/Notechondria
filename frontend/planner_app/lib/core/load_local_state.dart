@@ -26,29 +26,16 @@ extension _AppShellLoadLocalStateX on _AppShellState {
     _localTrashedCourses = snapshot.trashedCourses;
     _localStats = snapshot.stats;
     _localCache = snapshot.cache;
-    // Before `_ensureStarterWorkspace`, which builds the offline week.
     _localCalendarFeeds = snapshot.calendarFeeds;
-    _plannerEvents =
-        (snapshot.cache['planner_events'] as List<dynamic>? ?? const [])
-            .map((item) => Map<String, dynamic>.from(item as Map))
-            .toList(growable: false);
-    _activityWeek = Map<String, dynamic>.from(
-      snapshot.cache['activity_week'] as Map? ?? const {},
-    );
     logController.bindCacheProvider(_snapshotLocalStore);
-    _courses = (snapshot.cache['courses'] as List<dynamic>? ?? const [])
-        .map((item) =>
-            decorateRemoteCourse(Map<String, dynamic>.from(item as Map)))
-        .toList(growable: false);
-    _activity = (snapshot.cache['activity'] as List<dynamic>? ?? const [])
-        .map((item) => Map<String, dynamic>.from(item as Map))
-        .toList(growable: false);
-    await _ensureStarterWorkspace();
-    if (_selectedCourse == null) {
-      _selectedCourse = _chooseDefaultCourse(
-        remoteCourses: _courses,
-        localCourses: _localCourses,
-      );
+    // A remembered folder must never render the previous cloud session.
+    if (!inFolderMode) {
+      _courses = (snapshot.cache['courses'] as List<dynamic>? ?? const [])
+          .map(
+            (item) =>
+                decorateRemoteCourse(Map<String, dynamic>.from(item as Map)),
+          )
+          .toList(growable: false);
     }
     _httpClient?.updateBaseUrl(
       _localSettings['api_base_url']?.toString() ?? _defaultApiBaseUrl(),
@@ -73,14 +60,12 @@ extension _AppShellLoadLocalStateX on _AppShellState {
     final known = persisted.toSet();
     final mergedLogs = [
       ...uiLogs.where((line) => !known.contains(line)),
-      ...persisted,
+      ...persisted.map(redactLogText),
     ].take(uiLogCapacity).toList(growable: false);
     uiLogs
       ..clear()
       ..addAll(mergedLogs);
-    logController.replaceAll(
-      mergedLogs.map(DebugLogEntry.fromPersistedString),
-    );
+    logController.replaceAll(mergedLogs.map(DebugLogEntry.fromPersistedString));
     _localLogsLoaded = true;
     unawaited(persistUiLogs());
   }

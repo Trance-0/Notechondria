@@ -29,7 +29,11 @@ const List<String> kScanDirectories = [
   kProfileDir,
 ];
 
-const List<String> kScanRootFiles = [kManifestPath, kReadmePath, kRecycleBinPath];
+const List<String> kScanRootFiles = [
+  kManifestPath,
+  kReadmePath,
+  kRecycleBinPath
+];
 
 /// Whether a scan indexes [path]: a root file of [kScanRootFiles] or a file
 /// under one of [kScanDirectories].
@@ -89,16 +93,6 @@ class FolderScanner {
 
   LocalFolderLogSink get _log => journal.log;
 
-  Future<IndexedFile?> _indexOne(String path, IndexedFile? previous) async {
-    final stat = await fs.stat(path);
-    if (stat == null) return null;
-    if (previous != null && stat.sameAs(previous.size, previous.lastModified)) {
-      return previous;
-    }
-    final text = indexReadsContent(path) ? await readTextOrNull(fs, path) : null;
-    return indexFile(path, stat, text);
-  }
-
   Future<T> _read<T>(Future<T> Function(Set<String> skip) read) =>
       readWithJournalCheck(
           locks: locks, lockName: lockName, journal: journal, read: read);
@@ -123,7 +117,7 @@ class FolderScanner {
   Future<ScanResult> scan({
     FolderIndex? previous,
     Set<String> changedPaths = const {},
-    void Function(Map<String, IndexedFile> files)? beforeWrite,
+    Future<void> Function(Map<String, IndexedFile> files)? beforeWrite,
   }) async {
     final before = previous?.files ?? const <String, IndexedFile>{};
     final files = <String, IndexedFile>{};
@@ -142,8 +136,11 @@ class FolderScanner {
 
     while (queue.isNotEmpty) {
       await _read<void>((skip) async {
+        final hold = Stopwatch()..start();
         var budget = pageSize;
-        while (budget-- > 0 && queue.isNotEmpty) {
+        while (budget-- > 0 &&
+            queue.isNotEmpty &&
+            hold.elapsed < kFolderPageBudget) {
           final (path, isDirectory) = queue.removeFirst();
           done++;
           if (isDirectory) {
@@ -152,7 +149,8 @@ class FolderScanner {
               total++;
             }
           } else if (!skip.contains(path)) {
-            final entry = await _indexOne(path, before[path]);
+            final entry = await readIndexEntry(
+                fs, path, changedPaths.contains(path) ? null : before[path]);
             if (entry != null) files[path] = entry;
           }
           report();
@@ -177,7 +175,7 @@ class FolderScanner {
         FolderIndex(folderId: folderId, generatedAt: '', files: files).maxIds);
 
     final fixes = planIdentityFixes(files);
-    final touched = <String>{};
+    final touched = <String>{if (raised) kManifestPath};
     final applied = <IdentityFix>[];
     for (final fix in fixes) {
       final changed = await _exclusive((skip) async {
@@ -187,24 +185,13 @@ class FolderScanner {
       if (changed.isNotEmpty) applied.add(fix);
       touched.addAll(changed);
     }
-    if (touched.isNotEmpty) {
-      await _read<void>((skip) async {
-        for (final path in touched) {
-          final entry = skip.contains(path) ? null : await _indexOne(path, null);
-          if (entry == null) {
-            files.remove(path);
-          } else {
-            files[path] = entry;
-          }
-        }
-      });
-    }
+    await _refreshPaths(files, touched);
 
     final generatedAt = _now().toUtc().toIso8601String();
     final index = await locks.run(lockName, FolderLockMode.exclusive, () async {
-      beforeWrite?.call(files);
-      final index =
-          FolderIndex(folderId: folderId, generatedAt: generatedAt, files: files);
+      await beforeWrite?.call(files);
+      final index = FolderIndex(
+          folderId: folderId, generatedAt: generatedAt, files: files);
       await fs.writeText(kIndexPath, index.encode());
       return index;
     });
@@ -234,17 +221,30 @@ class FolderScanner {
           ..add(sidecarPathForBody(path));
       }
     }
-    if (paths.isEmpty) return;
-    await _read<void>((skip) async {
-      for (final path in paths) {
-        final entry = skip.contains(path) ? null : await _indexOne(path, null);
-        if (entry == null) {
-          files.remove(path);
-        } else {
-          files[path] = entry;
+    await _refreshPaths(files, paths);
+  }
+
+  Future<void> _refreshPaths(
+      Map<String, IndexedFile> files, Set<String> paths) async {
+    final remaining = Queue<String>.of(paths);
+    while (remaining.isNotEmpty) {
+      await _read<void>((skip) async {
+        final hold = Stopwatch()..start();
+        var budget = pageSize;
+        while (budget-- > 0 &&
+            remaining.isNotEmpty &&
+            hold.elapsed < kFolderPageBudget) {
+          final path = remaining.removeFirst();
+          final entry =
+              skip.contains(path) ? null : await readIndexEntry(fs, path);
+          if (entry == null) {
+            files.remove(path);
+          } else {
+            files[path] = entry;
+          }
         }
-      }
-    });
+      });
+    }
   }
 
   /// 3.7: raises each counter to the largest id seen, in one journaled

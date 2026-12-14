@@ -95,6 +95,10 @@ step() {
   echo "[container $(date +%T)] ${n} exit ${rc}"
   return "${rc}"
 }
+if command -v flutter >/dev/null && [ -d /work/frontend/notechondria_shared ]; then
+  (cd /work/frontend/notechondria_shared && step pubget_shared 300 flutter pub get --enforce-lockfile &&
+    step gen_l10n 300 flutter gen-l10n) || exit 1
+fi
 EOF
 )"
 
@@ -180,16 +184,6 @@ summarize() {
       smoke_* | test_* | shared_*)
         line="$(test_summary "${log}")"
         [ "${rc}" = 0 ] || bad+=" ${n}(exit ${rc})" ;;
-      pubget_*)
-        line="$(tail -1 "${log}" 2>/dev/null | cut -c1-100 || true)"
-        if [ "${rc}" != 0 ] && grep -q 'Got dependencies!' "${log}" \
-          && grep -q 'Placeholders used in selects must be of type' "${log}"; then
-          # notechondria_shared: packages resolve, then the synthetic l10n
-          # step stops on the activityWeightN placeholder (README gotchas).
-          line="dependencies resolved; known gen-l10n activityWeightN error"
-        elif [ "${rc}" != 0 ]; then
-          bad+=" ${n}(exit ${rc})"
-        fi ;;
       *)
         line="$(tail -1 "${log}" 2>/dev/null | tr '\r' ' ' | cut -c1-100 || true)"
         [ "${rc}" = 0 ] || bad+=" ${n}(exit ${rc})" ;;

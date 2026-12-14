@@ -3,12 +3,11 @@
 // production default-client line runs and its inner http.Client() is the
 // zone's failing recorder; a dart:io client created outside the zone fails
 // too.
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:file_selector_platform_interface/file_selector_platform_interface.dart';
-import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -19,6 +18,9 @@ import 'package:notechondria_shared/notechondria_shared.dart';
 // ignore: implementation_imports
 import 'package:notechondria_shared/src/local_folder/qualification.dart'
     show LocalFolderProbeInputs;
+// ignore: implementation_imports
+import 'package:notechondria_shared/src/local_folder/folder_lock.dart'
+    show FolderLockMode;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:planner_app/main.dart' as app;
 
@@ -133,7 +135,7 @@ Future<void> _pumpApp(WidgetTester tester, LocalFolderController folder,
   await tester.pumpWidget(app.NotechondriaApp(
     localFolder: folder,
     initialIndex: initialIndex,
-    title: 'Notechondria Planner',
+    title: 'Notechondria Library',
     visibleIndices: const <int>[0, 1, 2, 3],
   ));
   await _pumpSeconds(tester, 3);
@@ -179,7 +181,7 @@ Future<_FailingRecorder> _inFolderZone(Future<void> Function() body) async {
   return recorder;
 }
 
-/// A cloud backend: password login, empty lists, a 7-day week.
+/// Cloud login plus empty lists.
 class _CloudBackend {
   final List<http.Request> requests = [];
 
@@ -191,7 +193,7 @@ class _CloudBackend {
       body = {
         'service': 'notechondria-backend',
         'api_version': 'v1',
-        'version': '0.1.21',
+        'version': '0.1.204',
         'min_frontend_version': '',
       };
     } else if (path.endsWith('/auth/login/')) {
@@ -199,28 +201,8 @@ class _CloudBackend {
         'token': _cloudToken,
         'user': {'username': 'alice', 'email': 'alice@example.com'},
       };
-    } else if (path.endsWith('/activity/week/')) {
-      final today = DateTime.now();
-      body = {
-        'days': [
-          for (var i = 0; i < 7; i++)
-            {
-              'date': today
-                  .add(Duration(days: i))
-                  .toIso8601String()
-                  .split('T')
-                  .first,
-              'events': <Object>[],
-            },
-        ],
-        'deadlines': <Object>[],
-      };
     } else if (request.method == 'GET' &&
-        (path.endsWith('/courses/') ||
-            path.endsWith('/activity/') ||
-            path.endsWith('/planner-events/') ||
-            path.endsWith('/calendar-feeds/') ||
-            path.endsWith('/notes/deleted/'))) {
+        (path.endsWith('/courses/') || path.endsWith('/notes/deleted/'))) {
       body = <Object?>[];
     } else if (request.method == 'GET' && path.endsWith('/notes/')) {
       body = {'results': <Object?>[], 'has_more': false};
@@ -230,52 +212,6 @@ class _CloudBackend {
   }
 }
 
-/// File picker stand-in for the iCal import (the real one opens a native
-/// dialog).
-class _FakeFileSelector extends FileSelectorPlatform {
-  XFile? next;
-
-  @override
-  Future<XFile?> openFile({
-    List<XTypeGroup>? acceptedTypeGroups,
-    String? initialDirectory,
-    String? confirmButtonText,
-  }) async =>
-      next;
-}
-
-/// A one-event calendar for tomorrow 10:00-11:00 device-local time.
-String _ics() {
-  String two(int v) => v.toString().padLeft(2, '0');
-  final day = DateTime.now().add(const Duration(days: 1));
-  final date = '${day.year}${two(day.month)}${two(day.day)}';
-  return 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//phase3//EN\r\n'
-      'X-WR-CALNAME:Folder Test Calendar\r\n'
-      'BEGIN:VEVENT\r\nUID:phase3-1\r\nSUMMARY:Folder Lecture\r\n'
-      'DTSTART:${date}T100000\r\nDTEND:${date}T110000\r\nEND:VEVENT\r\n'
-      'END:VCALENDAR\r\n';
-}
-
-/// Imports [_ics] through the activity FAB's secondary menu.
-Future<void> _importCalendar(WidgetTester tester) async {
-  final fab = find.byType(FloatingActionButton);
-  expect(fab, findsOneWidget);
-  await tester.tapAt(tester.getCenter(fab),
-      buttons: kSecondaryMouseButton, kind: PointerDeviceKind.mouse);
-  await _pumpShort(tester);
-  if (find.text('Import iCal').evaluate().isEmpty) {
-    await tester.longPress(fab);
-    await _pumpShort(tester);
-  }
-  await tester.tap(find.text('Import iCal'));
-  await _pumpShort(tester);
-  expect(find.text('1 event parsed'), findsOneWidget);
-  await tester.tap(find.text('Confirm import'));
-  await _pumpSeconds(tester, 2);
-  expect(find.text('Review calendar import'), findsNothing);
-}
-
-/// Signs in through Settings > "Use email / password instead" > Login.
 Future<void> _signIn(WidgetTester tester) async {
   final expander = find.text('Use email / password instead');
   await tester.ensureVisible(expander);
@@ -306,7 +242,7 @@ Future<void> _signIn(WidgetTester tester) async {
 void registerLocalFolderSmokeTests() {
   group('local folder, planner app level (Phase 3)', () {
     testWidgets(
-        'folder mode: startup, the course, learner, activity, and settings '
+        'folder mode: startup, courses, library and settings '
         'views send zero network requests', (tester) async {
       // Another app's saved cloud session does not decide for the planner,
       // which keeps its own session in memory only (2.10 rule 2).
@@ -322,9 +258,9 @@ void registerLocalFolderSmokeTests() {
         expect(c.storageMode, StorageMode.folder);
         await _pumpApp(tester, c);
         expect(c.state, LocalFolderState.active);
-        await _openTab(tester, 'Learner');
+        await _openTab(tester, 'Library');
         expect(find.text('Folder note'), findsWidgets);
-        await _openTab(tester, 'Activity');
+        expect(find.text('Activity'), findsNothing);
         await _openTab(tester, 'Settings');
         expect(find.text('Local folder'), findsOneWidget);
         expect(find.text('Disconnect folder'), findsOneWidget);
@@ -365,142 +301,184 @@ void registerLocalFolderSmokeTests() {
     });
 
     testWidgets(
-        'an .ics import in folder mode lands in the folder with zero network '
-        'requests', (tester) async {
-      final seeded =
-          (await tester.runAsync(() => _seedFolder(remember: true)))!;
-      final original = FileSelectorPlatform.instance;
-      final picker = _FakeFileSelector()
-        ..next = XFile.fromData(utf8.encode(_ics()),
-            name: 'folder.ics', path: 'folder.ics');
-      FileSelectorPlatform.instance = picker;
-      addTearDown(() => FileSelectorPlatform.instance = original);
-      final recorder = await _inFolderZone(() async {
-        final c = _appController(seeded.tab);
-        await _pumpApp(tester, c, initialIndex: 2);
-        expect(c.state, LocalFolderState.active);
-        // The "Folder session restored" SnackBar covers the FAB until it
-        // times out.
-        await _pumpSeconds(tester, 11);
-        await _importCalendar(tester);
-        await tester.runAsync(c.flushIndex);
-        await _pumpSeconds(tester, 2);
-        await _unmount(tester);
-      });
-      expect(recorder.requests, isEmpty,
-          reason: recorder.requests.map((r) => '${r.url}').join('\n'));
-      final feeds = seeded.fs.paths.where((p) => p.endsWith('.ics')).toList();
-      expect(feeds, hasLength(1), reason: seeded.fs.paths.join('\n'));
-      expect(seeded.fs.textOf(feeds.single), contains('SUMMARY:Folder Lecture'));
-      final prefs = await SharedPreferences.getInstance();
-      expect(prefs.getString('notechondria.planner.local_calendar_feeds'),
-          isNull);
-      final logs = await _logs();
-      expect(
-          logs.any((l) => l.contains('Calendar imported: '
-              'Planner.Sync.Calendar/push \u2014 "Folder Test Calendar" '
-              "(1 event) added to the folder 'Smoke'.")),
-          isTrue,
-          reason: logs.where((l) => l.contains('Calendar')).join('\n'));
-    });
-
-    testWidgets(
-        'first start in a folder: courses, planner events, and imported '
-        'calendars move in with the course map and recovery copies (7.1)',
+        'a folder push moves courses and notes but preserves legacy records in browser storage',
         (tester) async {
-      final now = DateTime.now().toUtc();
-      final day = now.add(const Duration(days: 1));
-      final course = {
-        'id': -5,
-        'client_course_id': 'local-course-5',
-        'title': 'Browser course',
-        'description': '',
-        'is_local_course': true,
-        'is_owned': true,
-      };
-      final event = {
-        'id': -7,
-        'title': 'Browser deadline',
-        'event_date': day.toIso8601String().split('T').first,
-        'starts_at': day.toIso8601String(),
-        'ends_at': day.add(const Duration(hours: 1)).toIso8601String(),
-        'difficulty_weight': 3,
-        'description': '',
-        'course_id': -5,
-        'is_completed': false,
-        'completed_at': null,
-        'is_local_event': true,
-      };
-      final feed = {
-        'id': -9,
-        'title': 'Browser calendar',
-        'source_kind': 'I',
-        'is_enabled': true,
-        'course_id': null,
-        'is_local_feed': true,
-        'events': [
+      final prefs = {
+        'notechondria.planner.local_courses': jsonEncode([
           {
-            'uid': 'b-1',
-            'title': 'Browser lecture',
-            'description': 'Room 1, floor 2',
-            'starts_at': day.toIso8601String(),
-            'ends_at': day.add(const Duration(hours: 1)).toIso8601String(),
-            'all_day': false,
-          },
-        ],
+            'id': -5,
+            'client_course_id': 'local-course-5',
+            'title': 'Browser course',
+            'is_local_course': true,
+            'is_owned': true,
+          }
+        ]),
+        'notechondria.planner.local_drafts': jsonEncode([
+          {
+            'id': -4,
+            'client_draft_id': 'local-draft-4',
+            'title': 'Browser note',
+            'is_local_draft': true,
+            'course_id': -5,
+            'content': '# Browser note\n\nBody',
+            'metadata_json': jsonEncode({'course_id': -5}),
+          }
+        ]),
+        'notechondria.planner.local_cache': jsonEncode({
+          'courses': [
+            {'id': 43, 'title': 'Cloud-only course'}
+          ],
+          'planner_events': [
+            {'id': -7, 'title': 'Browser deadline'}
+          ],
+        }),
+        'notechondria.planner.local_calendar_feeds': jsonEncode([
+          {'id': -9, 'title': 'Browser calendar'}
+        ]),
       };
       final seeded = (await tester.runAsync(() => _seedFolder(
-          remember: true,
-          pushed: false,
-          prefs: {
-            'notechondria.planner.local_courses': jsonEncode([course]),
-            'notechondria.planner.local_cache': jsonEncode({
-              'planner_events': [event],
-            }),
-            'notechondria.planner.local_calendar_feeds': jsonEncode([feed]),
-          })))!;
+            remember: true,
+            pushed: false,
+            prefs: prefs,
+          )))!;
       final recorder = await _inFolderZone(() async {
         final c = _appController(seeded.tab);
-        await _pumpApp(tester, c, initialIndex: 2);
+        await _pumpApp(tester, c);
         expect(c.state, LocalFolderState.active);
+        expect(find.text('Cloud-only course'), findsNothing);
+        expect(find.text('Browser course'), findsWidgets);
+        await _openTab(tester, 'Library');
+        expect(find.text('Browser note'), findsWidgets);
         await tester.runAsync(c.flushIndex);
         await _unmount(tester);
       });
-      expect(recorder.requests, isEmpty,
-          reason: recorder.requests.map((r) => '${r.url}').join('\n'));
-      final events = jsonDecode(seeded.fs.textOf('planner/events.json')!);
-      final rows = (events is Map ? events['events'] : events) as List;
-      final pushedEvent = rows.cast<Map>().singleWhere(
-          (e) => e['client_local_id'] == 'planner:-7');
-      expect(pushedEvent['title'], 'Browser deadline');
-      expect(pushedEvent['course_id'], isA<int>());
-      expect(pushedEvent['course_id'], greaterThan(0));
-      final feeds = jsonDecode(seeded.fs.textOf('planner/feeds.json')!);
-      final feedRows = (feeds is Map ? feeds['feeds'] : feeds) as List;
-      expect(feedRows.cast<Map>().where(
-          (f) => f['client_local_id'] == 'planner:-9'), hasLength(1));
-      final ics = seeded.fs.paths.where((p) => p.endsWith('.ics')).toList();
-      expect(ics, hasLength(1));
-      expect(seeded.fs.textOf(ics.single), contains('SUMMARY:Browser lecture'));
-      expect(seeded.fs.textOf(ics.single),
-          contains(r'DESCRIPTION:Room 1\, floor 2'));
-      final prefs = await SharedPreferences.getInstance();
-      final recovery = jsonDecode(
-          prefs.getString('notechondria.planner.pushed_to_folder')!) as List;
-      expect(recovery, hasLength(1));
-      expect((recovery.single as Map)['events'], hasLength(1));
-      expect((recovery.single as Map)['feeds'], hasLength(1));
-      expect(prefs.getString('notechondria.planner.local_cache'),
-          isNot(contains('Browser deadline')));
-      expect(prefs.getString('notechondria.planner.local_calendar_feeds'),
-          '[]');
-      expect(prefs.getString('notechondria.planner.folder_pushed'), isNotNull);
-      // The push's log lines are not checked: the persisted log keeps the
-      // last 80 lines, and the folder requests' DEBUG lines come after.
+      expect(recorder.requests, isEmpty);
+      final stored = await SharedPreferences.getInstance();
+      expect(stored.getString('notechondria.planner.local_cache'),
+          prefs['notechondria.planner.local_cache']);
+      expect(stored.getString('notechondria.planner.local_calendar_feeds'),
+          prefs['notechondria.planner.local_calendar_feeds']);
+      expect(stored.getString('notechondria.planner.folder_pushed'), isNotNull,
+          reason: stored.getString('notechondria.planner.local_logs'));
+      expect(stored.getString('notechondria.planner.local_trashed_drafts'),
+          contains('Browser note'));
+      expect(stored.getString('notechondria.planner.local_trashed_courses'),
+          contains('Browser course'));
+    });
+
+    testWidgets('a folder change reloads one copy of the updated note',
+        (tester) async {
+      final seeded =
+          (await tester.runAsync(() => _seedFolder(remember: true)))!;
+      final recorder = await _inFolderZone(() async {
+        final c = _appController(seeded.tab);
+        await _pumpApp(tester, c, initialIndex: 0);
+        expect(find.text('Folder note'), findsWidgets);
+        final writer = _appController(seeded.tab.anotherTab());
+        await writer.open();
+        final client = app.HttpNotechondriaClient(
+            httpClient: writer.httpClient, initialBaseUrl: _base);
+        final page = await client.listNotes(token: _token);
+        final note = (page['results'] as List)
+            .firstWhere((n) => n['title'] == 'Folder note');
+        await client.updateNote(
+            _token, note['id'] as int, {'title': 'Changed elsewhere'});
+        await _pumpSeconds(tester, 3);
+        expect(find.text('Changed elsewhere'), findsOneWidget);
+        expect(find.text('Folder note'), findsNothing);
+        await _unmount(tester);
+      });
+      expect(recorder.requests, isEmpty);
+    });
+
+    testWidgets('startup waits for another tab to release its folder lock',
+        (tester) async {
+      final seeded =
+          (await tester.runAsync(() => _seedFolder(remember: true)))!;
+      final recorder = await _inFolderZone(() async {
+        final c = _appController(seeded.tab);
+        final release = Completer<void>();
+        final held = seeded.tab.locks
+            .run(c.lockName, FolderLockMode.exclusive, () => release.future);
+        await _pumpApp(tester, c, initialIndex: 0);
+        await _pumpSeconds(tester, 4);
+        release.complete();
+        await held;
+        await _pumpSeconds(tester, 3);
+        expect(c.state, LocalFolderState.active);
+        expect(find.text('Folder note'), findsWidgets);
+        await _unmount(tester);
+      });
+      expect(recorder.requests, isEmpty);
     });
 
     testWidgets(
-        'revoked mid-session: the reconnect view replaces the shell, '
+        'Choose again stays on the reconnect screen for cancel, empty or different folder',
+        (tester) async {
+      final seeded =
+          (await tester.runAsync(() => _seedFolder(remember: false)))!;
+      final other = MemoryFolderFs(name: 'Other');
+      final manifest = jsonDecode(seeded.fs.textOf('manifest.json')!) as Map;
+      manifest['folder_id'] = '9fac1688-fcfc-4b6f-a47f-0b88e8b1d9aa';
+      await other.writeText('manifest.json', jsonEncode(manifest));
+      final recorder = await _inFolderZone(() async {
+        final c = _appController(seeded.tab);
+        await _pumpApp(tester, c);
+        final button = find.text("Choose 'Smoke' again");
+        for (final choice in [null, MemoryFolderFs(name: 'Empty'), other]) {
+          seeded.tab.picker.willReturn(choice);
+          await tester.tap(button);
+          await _pumpShort(tester);
+          expect(button, findsOneWidget);
+          expect(c.state, LocalFolderState.needsPick);
+          expect(c.folderName, 'Smoke');
+        }
+        expect(find.text('Switch to this folder'), findsOneWidget);
+        seeded.tab.picker.willReturn(seeded.fs);
+        await tester.tap(button);
+        await _pumpSeconds(tester, 2);
+        expect(c.state, LocalFolderState.active);
+        await _unmount(tester);
+      });
+      expect(recorder.requests, isEmpty);
+    });
+
+    testWidgets(
+        'the sign-in picker opens an empty folder without a network request',
+        (tester) async {
+      await tester.runAsync(() async {
+        SharedPreferences.setMockInitialValues({
+          ..._seenFirstRun,
+          'notechondria.planner.local_settings':
+              jsonEncode({'offline_mode': true}),
+        });
+        await LocalFolderBoot.preload();
+      });
+      final tab = MemoryFolderPlatform();
+      final fs = MemoryFolderFs(name: 'Garden');
+      tab.picker.willReturn(fs);
+      final recorder = await _inFolderZone(() async {
+        final c = _appController(tab);
+        await _pumpApp(tester, c, initialIndex: 3);
+        await tester.tap(find.text('Use a local folder (no account)'));
+        await _pumpShort(tester);
+        if (find.text('Choose folder').evaluate().isNotEmpty) {
+          await tester.tap(find.text('Choose folder'));
+          await _pumpShort(tester);
+        }
+        await tester.tap(find.text('Start empty'));
+        await _pumpSeconds(tester, 3);
+        expect(c.state, LocalFolderState.active);
+        expect(c.folderName, 'Garden');
+        expect(fs.textOf('manifest.json'), isNotNull);
+        expect(find.byType(LocalFolderStatusCard), findsOneWidget);
+        await _unmount(tester);
+      });
+      expect(recorder.requests, isEmpty);
+    });
+
+    testWidgets(
+        'revoked mid-session: a banner preserves the shell, '
         'Reconnect resumes, and nothing reaches the network', (tester) async {
       final seeded =
           (await tester.runAsync(() => _seedFolder(remember: true)))!;
@@ -512,9 +490,12 @@ void registerLocalFolderSmokeTests() {
         await tester.tap(find.text('Rescan folder'));
         await _pumpSeconds(tester, 2);
         expect(c.state, LocalFolderState.needsPermission);
-        expect(find.text("Reconnect 'Smoke'"), findsOneWidget);
-        expect(find.byType(NavigationBar), findsNothing);
-        await tester.tap(find.text("Reconnect 'Smoke'"));
+        final reconnect = find.descendant(
+            of: find.byType(LocalFolderSessionBanner),
+            matching: find.text("Reconnect 'Smoke'"));
+        expect(reconnect, findsOneWidget);
+        expect(find.byType(NavigationBar), findsOneWidget);
+        await tester.tap(reconnect);
         await _pumpSeconds(tester, 3);
         expect(c.state, LocalFolderState.active);
         expect(find.text('Disconnect folder'), findsOneWidget);
@@ -550,8 +531,8 @@ void registerLocalFolderSmokeTests() {
           editor.dispose();
         });
         await _pumpSeconds(tester, 1);
-        expect(find.textContaining('Folder connected in another tab: '),
-            findsOneWidget);
+        expect(find.byType(LocalFolderChangeBanner), findsNothing);
+        expect(find.byType(LocalFolderStatusCard), findsOneWidget);
         expect(c.storageMode, StorageMode.browserOrCloud);
         expect(c.folder, isNull);
         expect(find.text('Signed in as alice@example.com.'), findsOneWidget);
@@ -563,7 +544,9 @@ void registerLocalFolderSmokeTests() {
         await _pumpSeconds(tester, 2);
         final after = backend.requests.sublist(before);
         expect(after, isNotEmpty);
-        expect(after.any((r) => '${r.headers['Authorization']}'.contains(_cloudToken)),
+        expect(
+            after.any(
+                (r) => '${r.headers['Authorization']}'.contains(_cloudToken)),
             isTrue);
         await _unmount(tester);
       }, () => MockClient(backend.handle));
@@ -573,19 +556,19 @@ void registerLocalFolderSmokeTests() {
         expect(r.url.path, isNot(contains('auth/logout')));
       }
       final logs = await _logs();
-      expect(logs.any((l) => l.contains('Planner.Startup/local_folder')),
-          isFalse);
+      expect(
+          logs.any((l) => l.contains('Planner.Startup/local_folder')), isFalse);
     });
 
     testWidgets('Disconnect never signs out of the cloud and sends no token',
         (tester) async {
       final portalSession = jsonEncode({'token': 'portal-token'});
       final editorSession = jsonEncode({'token': 'editor-token'});
-      final seeded = (await tester.runAsync(() => _seedFolder(remember: true,
-          prefs: {
-            'notechondria.portal.session': portalSession,
-            'notechondria.editor.session': editorSession,
-          })))!;
+      final seeded =
+          (await tester.runAsync(() => _seedFolder(remember: true, prefs: {
+                'notechondria.portal.session': portalSession,
+                'notechondria.editor.session': editorSession,
+              })))!;
       final recorder = await _inFolderZone(() async {
         final c = _appController(seeded.tab);
         await _pumpApp(tester, c, initialIndex: 3);
@@ -594,7 +577,7 @@ void registerLocalFolderSmokeTests() {
         await _pumpSeconds(tester, 3);
         expect(c.storageMode, StorageMode.browserOrCloud);
         expect(find.byType(AuthHub), findsOneWidget);
-        await _openTab(tester, 'Learner');
+        await _openTab(tester, 'Library');
         expect(find.text('Folder note'), findsNothing);
         await _unmount(tester);
       });

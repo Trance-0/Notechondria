@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 // Whole-key secret denylist (main 5). Applied to every JSON object the
 // folder bridge exports (v1 buckets and the `folder/` copy), to the GitHub
 // push, and to every write under `profile/`.
@@ -14,13 +16,20 @@ const Set<String> kSecretExactKeys = {
   'credential',
   'credentials',
   'api_key',
+  'api_key_hash',
+  'api_key_prefix',
   'apikey',
 };
 
 /// Keys stripped when they end in one of these (case-insensitive). They
 /// cover `access_token`, `refresh_token`, `github_token`, `client_secret`,
 /// and `private_key`.
-const List<String> kSecretKeySuffixes = ['_token', '_secret', '_password', '_key'];
+const List<String> kSecretKeySuffixes = [
+  '_token',
+  '_secret',
+  '_password',
+  '_key'
+];
 
 /// Keys never stripped, besides every `*_path` key. A new benign key that a
 /// suffix would match (a `*_key`, say) fails the denylist test until it is
@@ -43,9 +52,26 @@ Object? stripSecrets(Object? value) {
     return <String, Object?>{
       for (final entry in value.entries)
         if (!isSecretKey('${entry.key}'))
-          '${entry.key}': stripSecrets(entry.value),
+          '${entry.key}': _stripField('${entry.key}', entry.value),
     };
   }
   if (value is List) return [for (final item in value) stripSecrets(item)];
   return value;
+}
+
+/// The API serializes these JSON columns as strings. Preserve formatting
+/// and arbitrary text when no sensitive field was stripped.
+Object? _stripField(String key, Object? value) {
+  if (value is String && (key.endsWith('_json') || key == 'custom_meta')) {
+    try {
+      final decoded = jsonDecode(value);
+      final clean = stripSecrets(decoded);
+      return jsonEncode(decoded) == jsonEncode(clean)
+          ? value
+          : jsonEncode(clean);
+    } on FormatException {
+      return value;
+    }
+  }
+  return stripSecrets(value);
 }

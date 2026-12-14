@@ -3,7 +3,7 @@ part of notechondria_frontend;
 /// Cold-boot local-state loader. Runs once at `initState()` to hydrate
 /// every in-memory bucket (`_localSettings`, `_localDrafts`,
 /// `_localCourses`, `_localTrashedDrafts`, `_localTrashedCourses`,
-/// `_localStats`, `_localCache`, `uiLogs`, `_frontPage`, `_courses`,
+/// `_localStats`, `_localCache`, `uiLogs`, `_courses`,
 /// `_selectedCourse`) from `_LocalAppStore`, then seeds the starter
 /// workspace if the user has nothing yet and kicks off the one-shot
 /// 0.1.37 attachment migration. Includes a small 0.1.38 shim that
@@ -37,22 +37,12 @@ extension _AppShellLoadLocalStateX on _AppShellState {
     _localStats = snapshot.stats;
     _localCache = snapshot.cache;
     logController.bindCacheProvider(_snapshotLocalStore);
-    _frontPage = Map<String, dynamic>.from(
-      snapshot.cache['front_page'] as Map? ?? const {},
-    );
-    _courses = (snapshot.cache['courses'] as List<dynamic>? ?? const [])
-        .map((item) =>
-            decorateRemoteCourse(Map<String, dynamic>.from(item as Map)))
-        .toList(growable: false);
-    await _ensureStarterWorkspace();
-    // 0.1.84: cold-boot lands on "All Notes" (no category
-    // selected) regardless of cached state. The previous
-    // `_chooseDefaultCourse` auto-pick would land previously-
-    // signed-in users on their cloud Inbox even when signed-out
-    // — and after 0.1.83 made Inbox private, that view returned
-    // zero notes for non-owners, looking broken. Leaving
-    // `_selectedCourse` null so the user lands on the public-
-    // notes feed and can navigate into a category by tap.
+    // Never flash the previous workspace while opening a folder. Retain
+    // the browser cache only for an eventual Disconnect.
+    if (!inFolderMode) {
+      _hydrateBrowserCache();
+      await _ensureStarterWorkspace();
+    }
     _httpClient?.updateBaseUrl(
       _localSettings['api_base_url']?.toString() ?? _defaultApiBaseUrl(),
     );
@@ -71,7 +61,16 @@ extension _AppShellLoadLocalStateX on _AppShellState {
     // first paint isn't blocked on it; the shim itself is idempotent
     // and short-circuits on subsequent boots via the
     // `attachment_store_migrated_at` marker.
-    unawaited(_migrateAttachmentStoreIfNeeded());
+    unawaited(runOutsideStartupBudget(_migrateAttachmentStoreIfNeeded));
+  }
+
+  void _hydrateBrowserCache() {
+    _courses = (_localCache['courses'] as List<dynamic>? ?? const [])
+        .map(
+          (item) =>
+              decorateRemoteCourse(Map<String, dynamic>.from(item as Map)),
+        )
+        .toList(growable: false);
   }
 
   /// Keeps the lines logged earlier in this page session (the startup
@@ -82,7 +81,7 @@ extension _AppShellLoadLocalStateX on _AppShellState {
     final known = persisted.toSet();
     final mergedLogs = [
       ...uiLogs.where((line) => !known.contains(line)),
-      ...persisted,
+      ...persisted.map(redactLogText),
     ].take(uiLogCapacity).toList(growable: false);
     uiLogs
       ..clear()

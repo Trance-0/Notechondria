@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 
 import '../components/copyable_feedback.dart';
 import '../components/debug_log.dart';
@@ -85,6 +86,7 @@ mixin AppShellLogMixin<W extends StatefulWidget> on State<W> {
     String source = '',
     int? durationMs,
   }) {
+    // Redact both fields in DebugLogEntry before persistence or publication.
     final entry = DebugLogEntry(
       timestamp: DateTime.now().toUtc(),
       level: level,
@@ -92,13 +94,30 @@ mixin AppShellLogMixin<W extends StatefulWidget> on State<W> {
       message: message,
       durationMs: durationMs,
     );
-    logController.append(entry);
     uiLogs.insert(0, entry.toPersistedString());
     if (uiLogs.length > uiLogCapacity) {
-      uiLogs.removeRange(uiLogCapacity, uiLogs.length);
+      // A folder scan can emit hundreds of DEBUG requests. Retain the
+      // transfer summary and warnings while still keeping the newest line.
+      final olderDebug =
+          uiLogs.lastIndexWhere((line) => line.contains('] [D] '));
+      if (olderDebug > 0) uiLogs.removeAt(olderDebug);
+      if (uiLogs.length > uiLogCapacity)
+        uiLogs.removeRange(uiLogCapacity, uiLogs.length);
     }
-    refreshState();
     unawaited(persistUiLogs());
+    void publish() {
+      if (!mounted) return;
+      logController.append(entry);
+      refreshState();
+    }
+
+    // Persist even when the originating route is removed this frame.
+    if (SchedulerBinding.instance.schedulerPhase ==
+        SchedulerPhase.persistentCallbacks) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => publish());
+    } else {
+      publish();
+    }
   }
 
   /// Runs one cold-start step and writes structured startup records
@@ -176,7 +195,7 @@ mixin AppShellLogMixin<W extends StatefulWidget> on State<W> {
       log(
         source: source,
         message: 'Backend call failed \u2014 '
-            '${error.toString().replaceFirst("Exception: ", "")}',
+            '${describeRequestFailure(error)}',
         level: DebugLogLevel.error,
         durationMs: DateTime.now().difference(start).inMilliseconds,
       );

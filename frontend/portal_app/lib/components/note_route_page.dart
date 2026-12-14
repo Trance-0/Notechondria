@@ -1,30 +1,17 @@
 part of notechondria_frontend;
 
-/// Full-page, URL-addressable note view behind `#/note/<uuid>` (0.1.179).
-///
-/// Two entry paths share this widget:
-///  - **In-session** pushes arrive with the note `preloaded` and the auth
-///    `token`, so nothing refetches.
-///  - **Cold-start deep links** fetch by uuid through the shared client —
-///    anonymously that reads public notes; with a token it also reads the
-///    owner's and subscribed courses' private notes (the backend policy).
-///
-/// Folder mode (local folder design 2.7 "Portal note route"): the page
-/// listens to the app's controller. While the folder is pending it shows
-/// the reconnect view instead of its error text, and once the folder is
-/// active it loads again. The shell under it runs step 3 (T1).
+/// A shared link waits for the underlying shell to restore its account or
+/// open its folder. A note opened from a card may already have its body.
 class _NoteRoutePage extends StatefulWidget {
   const _NoteRoutePage({
-    required this.client,
+    required this.shell,
     required this.noteUuid,
-    this.token,
     this.preloaded,
     this.localFolder,
   });
 
-  final NotechondriaClient client;
+  final _AppShellState? Function() shell;
   final String noteUuid;
-  final String? token;
   final Map<String, dynamic>? preloaded;
   final LocalFolderController? localFolder;
 
@@ -36,21 +23,17 @@ class _NoteRoutePageState extends State<_NoteRoutePage> {
   Map<String, dynamic>? _note;
   String? _error;
   bool _loading = false;
-
-  bool get _inFolderMode =>
-      widget.localFolder?.storageMode == StorageMode.folder;
-
-  bool get _folderPending =>
-      _inFolderMode &&
-      _kFolderPendingStates.contains(widget.localFolder!.state);
+  late final bool _fromFolder;
+  bool _disconnected = false;
 
   @override
   void initState() {
     super.initState();
+    _fromFolder = widget.localFolder?.storageMode == StorageMode.folder;
     widget.localFolder?.addListener(_onFolderChanged);
     _note = widget.preloaded;
     if (_note == null) {
-      _load();
+      WidgetsBinding.instance.addPostFrameCallback((_) => _load());
     }
   }
 
@@ -61,113 +44,91 @@ class _NoteRoutePageState extends State<_NoteRoutePage> {
   }
 
   void _onFolderChanged() {
-    if (!mounted) return;
-    if (_inFolderMode &&
-        widget.localFolder!.state == LocalFolderState.active &&
-        _note == null &&
-        !_loading) {
-      _load();
+    if (!mounted || !_fromFolder) return;
+    final folder = widget.localFolder!;
+    if (folder.state == LocalFolderState.disconnected) {
+      _disconnected = true;
+      _note = null;
+      _error = LocalFolderMessages.folderDisconnected(folder.folderName);
+    } else if (_note == null && folder.state == LocalFolderState.active) {
+      unawaited(_load());
     }
     setState(() {});
   }
 
   Future<void> _load() async {
+    if (!mounted || _loading || _disconnected) return;
+    final shell = widget.shell();
+    if (shell == null) return;
     _loading = true;
     try {
-      final detail = await widget.client
-          .getNoteDetailByUuid(widget.noteUuid, token: widget.token);
-      if (!mounted) return;
+      await shell._readerReady.future;
+      await shell._folderSession.opening?.future;
+      if (!mounted || _disconnected || !shell.mounted || shell._folderPending) {
+        return;
+      }
+      final detail = await shell.widget.client
+          .getNoteDetailByUuid(widget.noteUuid, token: shell.token)
+          .timeout(kBackendStartupTimeout);
+      if (!mounted || _disconnected || !shell.mounted) return;
       setState(() {
         _note = detail;
         _error = null;
       });
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted || _disconnected) return;
       setState(() {
-        _error = error.toString().replaceFirst('Exception: ', '');
+        _error =
+            'Note not opened: Portal.UI/open_note — ${describeRequestFailure(error)}.';
       });
     } finally {
       _loading = false;
     }
   }
 
-  /// Same in-course link semantics as the in-shell viewer, but each hop
-  /// pushes another `/note/<uuid>` route so the URL always identifies the
-  /// note on screen and browser Back walks the chain.
-  Future<void> _followLink(Map<String, dynamic> fromNote, String href) async {
-    final raw = href.trim();
-    if (raw.isEmpty) return;
-    if (_isExternalLink(raw)) {
-      url_strategy.browserRedirect(raw);
-      return;
-    }
-    final courseId = _noteCourseIdOf(fromNote);
-    if (courseId == null) return;
-    List<Map<String, dynamic>> siblings;
-    try {
-      siblings =
-          await widget.client.getCourseNotes(courseId, token: widget.token);
-    } catch (_) {
-      return;
-    }
-    final target = _matchNoteLinkTarget(fromNote, raw, siblings);
-    final uuid = target?['uuid']?.toString() ?? '';
-    if (uuid.isEmpty || !mounted) return;
-    await Navigator.of(context).pushNamed(
-      '/note/$uuid',
-      arguments: <String, dynamic>{'token': widget.token},
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
+    final shell = widget.shell();
     final note = _note;
-    if (note != null) {
-      return _NoteViewerDialog(note: note, onFollowLink: _followLink);
+    if (shell != null && note != null) {
+      return shell._noteReader(note, onEdited: (updated) {
+        if (mounted) setState(() => _note = updated);
+      });
     }
     final folder = widget.localFolder;
-    if (folder != null && _folderPending) {
-      return Scaffold(
-        appBar: AppBar(
-          leading: BackButton(onPressed: () => Navigator.of(context).pop()),
-        ),
-        body: SingleChildScrollView(
-          child: LocalFolderReconnectView(controller: folder),
-        ),
-      );
-    }
+    final l10n = AppLocalizations.of(context);
     return Scaffold(
-      appBar: AppBar(
-        leading: BackButton(onPressed: () => Navigator.of(context).pop()),
-      ),
-      body: Center(
-        child: _error == null
-            ? const CircularProgressIndicator()
-            : Padding(
-                padding: const EdgeInsets.all(24),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const Icon(Icons.lock_outline, size: 40),
-                    const SizedBox(height: 12),
-                    Text(
-                      _error!,
-                      textAlign: TextAlign.center,
-                      style: Theme.of(context).textTheme.bodyMedium,
-                    ),
-                    // A folder has no private notes (design review 3 T2).
-                    if (!_inFolderMode) ...[
-                      const SizedBox(height: 8),
-                      Text(
-                        'This note may be private — sign in from the app to '
-                        'read owned or subscribed content.',
-                        textAlign: TextAlign.center,
-                        style: Theme.of(context).textTheme.bodySmall,
+      appBar: AppBar(leading: const BackButton()),
+      body: SafeArea(
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(20),
+            child: folder != null && shell != null && shell._folderPending
+                ? LocalFolderReconnectView(
+                    controller: folder,
+                    onUseBrowserLocal: () async {
+                      await shell.disconnectFolder();
+                      if (context.mounted) Navigator.pop(context);
+                    },
+                  )
+                : _error == null
+                    ? const CircularProgressIndicator()
+                    : Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          SelectableText(_error!, textAlign: TextAlign.center),
+                          if (!_disconnected)
+                            TextButton(
+                              onPressed: () {
+                                setState(() => _error = null);
+                                unawaited(_load());
+                              },
+                              child: Text(l10n.commonRetry),
+                            ),
+                        ],
                       ),
-                    ],
-                  ],
-                ),
-              ),
+          ),
+        ),
       ),
     );
   }

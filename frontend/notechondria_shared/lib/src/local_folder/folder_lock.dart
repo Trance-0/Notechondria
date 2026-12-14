@@ -13,6 +13,9 @@ const Duration kFolderLockWait = Duration(seconds: 5);
 /// R4: the target length of one hold; longer operations are chunked.
 const Duration kFolderLockHoldTarget = Duration(seconds: 2);
 
+/// Leave room for the last pending I/O batch and serializing a reply.
+const Duration kFolderPageBudget = Duration(seconds: 1);
+
 /// `navigator.locks` name of a folder (3.7 "Folder identity").
 String folderLockName(String folderId) => 'notechondria.local_folder.$folderId';
 

@@ -1,180 +1,140 @@
 part of notechondria_frontend;
 
-/// Learner list + note/course selection.
 extension _AppShellNoteLoadingX on _AppShellState {
-  Future<void> _loadLearnerNotes({bool reset = false, String? query}) async {
-    if (_token == null || _token!.isEmpty) {
-      _learnerSearchQuery = query ?? _learnerSearchQuery;
-      refreshState();
-      return;
-    }
-    if (_isLoadingMoreNotes) {
-      return;
-    }
-    final effectiveQuery = query ?? _learnerSearchQuery;
-    final nextOffset = reset ? 0 : _learnerNotesOffset;
+  Future<void> _fetchNotePage({required bool reset}) async {
+    final generation = ++_notesGeneration;
+    final token = _token;
+    final offset = reset ? 0 : _learnerNotesOffset;
     _isLoadingMoreNotes = true;
-    if (reset) {
-      _learnerSearchQuery = effectiveQuery;
-    }
-    refreshState();
     try {
       final page = await widget.client.listNotes(
-        token: _token,
-        query: effectiveQuery,
-        offset: nextOffset,
+        token: token,
+        query: _learnerSearchQuery,
+        offset: offset,
         limit: 20,
       );
-      final rows = (page['results'] as List<dynamic>? ?? const [])
-          .map((item) => Map<String, dynamic>.from(item as Map))
-          .toList();
-      _learnerNotes = reset ? rows : [..._learnerNotes, ...rows];
-      _hasMoreLearnerNotes = page['has_more'] == true;
-      _learnerNotesOffset = (reset ? 0 : _learnerNotesOffset) + rows.length;
-      _isLoadingMoreNotes = false;
+      if (!mounted || generation != _notesGeneration || token != _token) return;
+      final rows = (page['results'] as List? ?? const [])
+          .whereType<Map>()
+          .map((item) => Map<String, dynamic>.from(item))
+          .toList(growable: false);
+      _learnerNotes = reset
+          ? rows
+          : [
+              ...<Object?, Map<String, dynamic>>{
+                for (final note in [..._learnerNotes, ...rows])
+                  note['id']: note,
+              }.values,
+            ];
+      _hasMoreLearnerNotes = page['has_more'] == true && rows.isNotEmpty;
+      _learnerNotesOffset = offset + rows.length;
+    } catch (_) {
+      if (mounted && generation == _notesGeneration && token == _token) rethrow;
+    } finally {
+      if (generation == _notesGeneration) _isLoadingMoreNotes = false;
+    }
+  }
+
+  Future<void> _loadLearnerNotes({bool reset = false, String? query}) async {
+    if (!reset && (_isLoadingMoreNotes || !_hasMoreLearnerNotes)) return;
+    if (query != null) _learnerSearchQuery = query;
+    if (_offline) {
       refreshState();
+      return;
+    }
+    try {
+      final pending = _fetchNotePage(reset: reset);
+      refreshState();
+      await pending;
     } catch (error) {
-      _isLoadingMoreNotes = false;
-      _errorMessage = error.toString().replaceFirst('Exception: ', '');
-      refreshState();
-      final cause = error.toString().replaceFirst('Exception: ', '');
+      final cause = describeRequestFailure(error);
       log(
         level: DebugLogLevel.error,
         source: 'Planner.Sync.Notes/list',
-        message: 'Notes list load failed: '
-            'Planner.Sync.Notes/list \u2014 $cause.',
+        message: 'Notes list load failed: Planner.Sync.Notes/list — $cause.',
       );
+      showMessage(cause);
+    } finally {
+      if (mounted) refreshState();
     }
+  }
+
+  // Update the current pages in place. Saving a note should not send the
+  // reader to the first page or cause another network round trip.
+  void _noteSaved(Map<String, dynamic> note) {
+    _selectedNote = note;
+    if ((note['id'] as int) > 0) {
+      final exists = _learnerNotes.any((item) => item['id'] == note['id']);
+      if (!exists && _learnerSearchQuery.isEmpty) _learnerNotesOffset++;
+      _learnerNotes = [
+        if (!exists && _learnerSearchQuery.isEmpty) note,
+        for (final item in _learnerNotes)
+          if (item['id'] == note['id']) {...item, ...note} else item,
+      ];
+      if (_selectedCourse != null) {
+        _courseNotes = [
+          if (_draftCourseId(note) == _selectedCourse!['id']) note,
+          ..._courseNotes.where((item) => item['id'] != note['id']),
+        ];
+      }
+    }
+    refreshState();
+  }
+
+  void _closeCourse() {
+    _courseRequest++;
+    _selectedCourse = null;
+    _courseNotes = const [];
+    _loadingCourse = false;
+    refreshState();
   }
 
   Future<void> _selectCourse(Map<String, dynamic> course) async {
-    _selectedCourse = course;
-    _isLoading = true;
-    refreshState();
-    if (isLocalCourse(course)) {
-      _courseNotes = _localNotesForCourse(course);
-      _selectedNote = null;
-      _selectedIndex = 2;
-      _isLoading = false;
-      refreshState();
-      log(
-        level: DebugLogLevel.debug,
-        source: 'Planner.UI/open_course',
-        message: "Opened local course: Planner.UI/open_course \u2014 "
-            "'${course['title']}' selected in planner view.",
-      );
-      return;
+    if (_selectedIndex != 1) _selectActualIndex(1);
+    final generation = ++_courseRequest;
+    if (_selectedCourse?['id'] != course['id']) {
+      _courseNotes = const [];
+      _moduleFilter = null;
     }
+    _selectedCourse = course;
+    _loadingCourse = !isLocalCourse(course) && !_offline;
+    refreshState();
+    if (!_loadingCourse) return;
     try {
-      var effectiveCourse = Map<String, dynamic>.from(course);
-      if ((_token?.isNotEmpty ?? false) && course['is_subscribed'] == true) {
-        effectiveCourse =
-            await widget.client.openCourse(_token!, course['id'] as int);
-      }
-      final refreshedCourses = (await widget.client.getCourses(token: _token))
-          .map(decorateRemoteCourse)
-          .toList();
-      final refreshedSelected = refreshedCourses.firstWhere(
-        (item) => item['id'] == effectiveCourse['id'],
-        orElse: () => effectiveCourse,
-      );
       final notes = await widget.client.getCourseNotes(
-        refreshedSelected['id'] as int,
+        course['id'] as int,
         token: _token,
       );
-      _courses = refreshedCourses;
-      _selectedCourse = refreshedSelected;
-      _courseNotes = notes;
-      _selectedNote = null;
-      _selectedIndex = 2;
-      _isLoading = false;
-      refreshState();
-      await _persistLocalCache();
-      log(
-        level: DebugLogLevel.debug,
-        source: 'Planner.UI/open_course',
-        message: "Opened course: Planner.UI/open_course \u2014 "
-            "'${refreshedSelected['title']}' loaded from cloud.",
-      );
+      if (mounted && generation == _courseRequest) _courseNotes = notes;
     } catch (error) {
-      final cause = error.toString().replaceFirst('Exception: ', '');
-      _selectedCourse = course;
-      _courseNotes = const [];
-      _errorMessage = cause;
-      _isLoading = false;
-      refreshState();
+      if (!mounted || generation != _courseRequest) return;
+      final cause = describeRequestFailure(error);
       log(
         level: DebugLogLevel.error,
         source: 'Planner.Sync.Courses/load',
-        message: 'Course not loaded: '
-            'Planner.Sync.Courses/load \u2014 $cause.',
+        message: 'Course not loaded: Planner.Sync.Courses/load — $cause.',
       );
+      showMessage(cause);
+    } finally {
+      if (mounted && generation == _courseRequest) {
+        _loadingCourse = false;
+        refreshState();
+      }
     }
-  }
-
-  Future<void> _selectNote(Map<String, dynamic> noteSummary) async {
-    _isLoading = true;
-    refreshState();
-    try {
-      final detail = await _fetchNoteDetail(noteSummary['id'] as int);
-      _selectedNote = detail;
-      _selectedIndex = 1;
-      _isLoading = false;
-      refreshState();
-    } catch (error) {
-      final cause = error.toString().replaceFirst('Exception: ', '');
-      _errorMessage = cause;
-      _isLoading = false;
-      refreshState();
-      log(
-        level: DebugLogLevel.error,
-        source: 'Planner.UI/open_note',
-        message: 'Note not opened: Planner.UI/open_note \u2014 $cause.',
-      );
-    }
-  }
-
-  Future<void> _openNoteViewer(Map<String, dynamic> noteSummary) async {
-    Map<String, dynamic> detail;
-    try {
-      detail = await _fetchNoteDetail(noteSummary['id'] as int);
-    } catch (error) {
-      final cause = error.toString().replaceFirst('Exception: ', '');
-      showMessage(
-        'Note not opened: Planner.UI/open_note_viewer \u2014 $cause.',
-      );
-      log(
-        level: DebugLogLevel.error,
-        source: 'Planner.UI/open_note_viewer',
-        message: 'Note not opened: Planner.UI/open_note_viewer \u2014 $cause.',
-      );
-      return;
-    }
-    if (!mounted) {
-      return;
-    }
-    await showDialog<void>(
-      context: context,
-      builder: (context) => _NoteViewerDialog(note: detail),
-    );
   }
 
   Future<Map<String, dynamic>> _fetchNoteDetail(int noteId) async {
     if (noteId < 0) {
-      final draft = _localDrafts.firstWhere(
+      return _visibleDrafts.firstWhere(
         (item) => item['id'] == noteId,
-        orElse: () => <String, dynamic>{},
+        orElse: () =>
+            throw Exception(context.words('Draft not found.', '未找到草稿。')),
       );
-      if (draft.isEmpty) {
-        throw Exception('Local draft not found.');
-      }
-      _selectedNote = draft;
-      refreshState();
-      return draft;
     }
-    final detail = await widget.client.getNoteDetail(noteId, token: _token);
-    _selectedNote = detail;
-    refreshState();
-    return detail;
+    if (_offline)
+      throw Exception(
+        context.words('Reconnect to open this note.', '请联网后打开此笔记。'),
+      );
+    return widget.client.getNoteDetail(noteId, token: _token);
   }
 }

@@ -6,6 +6,7 @@ class _NoteMetadataDialog extends StatefulWidget {
     required this.note,
     required this.courses,
     required this.metadata,
+    required this.showHistory,
     required this.allowPublicToggle,
     required this.onGetHistory,
     required this.onRestoreVersion,
@@ -17,14 +18,14 @@ class _NoteMetadataDialog extends StatefulWidget {
   final List<Map<String, dynamic>> courses;
   final Map<String, dynamic> metadata;
   final bool allowPublicToggle;
+  final bool showHistory;
   final Future<List<Map<String, dynamic>>> Function(int noteId) onGetHistory;
   final Future<Map<String, dynamic>> Function(int noteId, int versionId)
       onRestoreVersion;
 
   /// Multipart upload, returns updated note summary including the
   /// new `cover_image_url`. Null when offline / signed-out / local
-  /// draft (id <= 0); the dialog then hides the upload buttons and
-  /// shows the read-only barcode placeholder.
+  /// draft (id <= 0).
   final Future<Map<String, dynamic>> Function(XFile file)? onUploadCover;
 
   /// Clear the cover; returns updated note summary.
@@ -34,12 +35,19 @@ class _NoteMetadataDialog extends StatefulWidget {
   State<_NoteMetadataDialog> createState() => _NoteMetadataDialogState();
 }
 
-class _NoteMetadataDialogState extends State<_NoteMetadataDialog> {
+class _NoteMetadataDialogState extends State<_NoteMetadataDialog>
+    with SingleTickerProviderStateMixin {
   late final TextEditingController _descriptionController;
   late final TextEditingController _sectionController;
   int? _courseId;
   bool _isPublic = false;
-  late Future<List<Map<String, dynamic>>> _historyFuture;
+  late final TabController _tabs;
+  Future<List<Map<String, dynamic>>>? _history;
+  bool _restoring = false;
+  String? _restoreError;
+
+  bool get _busy => _coverBusy || _restoring;
+  int get _noteId => widget.note['id'] as int;
   String? _coverUrl;
   bool _coverBusy = false;
   String? _coverError;
@@ -64,14 +72,20 @@ class _NoteMetadataDialogState extends State<_NoteMetadataDialog> {
     _isPublic = widget.metadata['is_public'] == true ||
         widget.note['is_public'] == true;
     _coverUrl = widget.note['cover_image_url']?.toString();
-    _historyFuture = widget.onGetHistory(widget.note['id'] as int);
+    _tabs = TabController(
+      length: _noteId > 0 ? 2 : 1,
+      initialIndex: widget.showHistory && _noteId > 0 ? 1 : 0,
+      vsync: this,
+    )..addListener(_selectTab);
+    if (_tabs.index == 1) _history = widget.onGetHistory(_noteId);
     _customMetaController = CustomMetaController(
-      initialJson: widget.note['custom_meta']?.toString() ?? '',
+      initialJson: widget.metadata['custom_meta']?.toString() ?? '',
     );
   }
 
   @override
   void dispose() {
+    _tabs.dispose();
     _descriptionController.dispose();
     _sectionController.dispose();
     _customMetaController.dispose();
@@ -90,24 +104,18 @@ class _NoteMetadataDialogState extends State<_NoteMetadataDialog> {
     final XFile? picked;
     try {
       picked = await openFile(
-        acceptedTypeGroups: const [
-          XTypeGroup(
-            label: 'Cover image',
-            extensions: ['png', 'jpg', 'jpeg', 'webp'],
-            // Web browsers (Safari/Firefox) filter the picker by MIME type,
-            // not extension; without these the image picker shows no
-            // selectable files and the upload appears broken.
-            mimeTypes: ['image/png', 'image/jpeg', 'image/webp'],
-          ),
-        ],
+        acceptedTypeGroups: imageFileTypes(
+          label: AppLocalizations.of(context).noteMetaCoverImage,
+        ),
       );
     } catch (error) {
+      if (!mounted) return;
       setState(() {
         _coverError = error.toString().replaceFirst('Exception: ', '');
       });
       return;
     }
-    if (picked == null) return;
+    if (picked == null || !mounted) return;
     setState(() {
       _coverBusy = true;
       _coverError = null;
@@ -117,6 +125,7 @@ class _NoteMetadataDialogState extends State<_NoteMetadataDialog> {
       if (!mounted) return;
       setState(() {
         _coverUrl = updated['cover_image_url']?.toString() ?? _coverUrl;
+        widget.note['cover_image_url'] = _coverUrl;
         _coverBusy = false;
       });
     } catch (error) {
@@ -140,6 +149,7 @@ class _NoteMetadataDialogState extends State<_NoteMetadataDialog> {
       if (!mounted) return;
       setState(() {
         _coverUrl = updated['cover_image_url']?.toString() ?? '';
+        widget.note['cover_image_url'] = _coverUrl;
         _coverBusy = false;
       });
     } catch (error) {
@@ -151,251 +161,344 @@ class _NoteMetadataDialogState extends State<_NoteMetadataDialog> {
     }
   }
 
-  Widget _buildCustomMetaSection(BuildContext context) {
-    return CustomMetaListEditor(controller: _customMetaController);
+  void _selectTab() {
+    if (_tabs.index == 1) _history ??= widget.onGetHistory(_noteId);
+    setState(() {});
   }
 
-  Widget _buildCoverSection(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final hasCover = _coverUrl != null && _coverUrl!.isNotEmpty;
-    final canUpload = widget.onUploadCover != null;
-    final canDelete = widget.onDeleteCover != null;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+  Widget _details(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
+    final hasCover = _coverUrl?.isNotEmpty == true;
+    final courses = <int, String>{
+      for (final course in widget.courses)
+        if (course['id'] is int && (_noteId < 0 || (course['id'] as int) > 0))
+          course['id'] as int:
+              course['title']?.toString() ?? l10n.commonUnknown,
+    };
+    final courseId = _courseId;
+    if (courseId != null) {
+      courses.putIfAbsent(
+        courseId,
+        () => widget.note['course']?['title']?.toString() ?? l10n.commonUnknown,
+      );
+    }
+    return ListView(
+      padding: const EdgeInsets.all(16),
       children: [
-        Text(
-          'Cover image',
-          style: Theme.of(context).textTheme.titleSmall,
-        ),
-        const SizedBox(height: 6),
-        Text(
-          hasCover
-              ? 'Shown above the note in view mode.'
-              : canUpload
-                  ? 'No cover yet — readers see a barcode generated from the note URL.'
-                  : 'Sync this note to the cloud before uploading a cover image.',
-          style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                color: scheme.onSurfaceVariant,
-              ),
-        ),
-        const SizedBox(height: 10),
-        NoteCoverImage(
-          folder: _EditorFolder.current,
-          seed: _coverSeed,
-          imageUrl: _coverUrl,
-          caption: widget.note['title']?.toString(),
-          showCaption: !hasCover,
-        ),
-        const SizedBox(height: 10),
-        Row(
-          children: [
-            FilledButton.tonalIcon(
-              onPressed:
-                  (canUpload && !_coverBusy) ? _pickAndUploadCover : null,
-              icon: const Icon(Icons.image_outlined, size: 18),
-              label: Text(hasCover ? 'Replace' : 'Upload'),
-            ),
-            const SizedBox(width: 8),
-            if (hasCover)
-              TextButton.icon(
-                onPressed: (canDelete && !_coverBusy) ? _clearCover : null,
-                icon: const Icon(Icons.delete_outline, size: 18),
-                label: const Text('Remove'),
-              ),
-            if (_coverBusy) ...[
-              const SizedBox(width: 12),
-              const SizedBox(
-                width: 16,
-                height: 16,
-                child: CircularProgressIndicator(strokeWidth: 2),
-              ),
-            ],
-          ],
-        ),
-        if (_coverError != null && _coverError!.isNotEmpty) ...[
-          const SizedBox(height: 6),
-          Text(
-            _coverError!,
-            style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                  color: scheme.error,
+        DropdownButtonFormField<int?>(
+          value: courseId,
+          isExpanded: true,
+          items: [
+            DropdownMenuItem(value: null, child: Text(l10n.noteMetaNoCourse)),
+            for (final entry in courses.entries)
+              DropdownMenuItem(
+                value: entry.key,
+                child: Text(
+                  entry.value,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                 ),
+              ),
+          ],
+          onChanged: (value) => setState(() => _courseId = value),
+          decoration: InputDecoration(
+            labelText: l10n.noteMetaAssignedCourse,
+            border: const OutlineInputBorder(),
+          ),
+        ),
+        const SizedBox(height: 16),
+        TextField(
+          controller: _sectionController,
+          decoration: InputDecoration(
+            labelText: l10n.noteMetaSection,
+            border: const OutlineInputBorder(),
+          ),
+        ),
+        const SizedBox(height: 16),
+        TextField(
+          controller: _descriptionController,
+          maxLines: 3,
+          decoration: InputDecoration(
+            labelText: l10n.noteMetaDescription,
+            border: const OutlineInputBorder(),
+          ),
+        ),
+        if (widget.allowPublicToggle)
+          SwitchListTile(
+            value: _isPublic,
+            onChanged: (value) => setState(() => _isPublic = value),
+            contentPadding: EdgeInsets.zero,
+            title: Text(l10n.noteMetaPublicNote),
+            subtitle: Text(l10n.noteMetaPublicHelp),
+          ),
+        if (widget.onUploadCover != null || hasCover) ...[
+          const SizedBox(height: 12),
+          Text(
+            l10n.noteMetaCoverImage,
+            style: Theme.of(context).textTheme.titleSmall,
+          ),
+          if (hasCover)
+            NoteCoverImage(
+              folder: _EditorFolder.current,
+              seed: _coverSeed,
+              imageUrl: _coverUrl,
+              showCaption: false,
+            ),
+          Wrap(
+            spacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              if (widget.onUploadCover != null)
+                FilledButton.tonalIcon(
+                  onPressed: _busy ? null : _pickAndUploadCover,
+                  icon: const Icon(Icons.image_outlined),
+                  label: Text(
+                    hasCover ? l10n.noteMetaReplace : l10n.noteMetaUpload,
+                  ),
+                ),
+              if (hasCover && widget.onDeleteCover != null)
+                TextButton.icon(
+                  onPressed: _busy ? null : _clearCover,
+                  icon: const Icon(Icons.delete_outline),
+                  label: Text(l10n.commonRemove),
+                ),
+              if (_coverBusy) Text(l10n.commonUploading),
+            ],
+          ),
+          if (_coverError != null)
+            FeedbackText(
+              feedback: ActionFeedback(message: _coverError!, isError: true),
+            ),
+        ],
+        const SizedBox(height: 16),
+        CustomMetaListEditor(controller: _customMetaController),
+      ],
+    );
+  }
+
+  Future<void> _previewVersion(Map<String, dynamic> version) async {
+    final l10n = AppLocalizations.of(context);
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        scrollable: true,
+        insetPadding: const EdgeInsets.all(12),
+        title: Text(l10n.noteMetaVersionHistory),
+        content: SizedBox(
+          width: 780,
+          child: NoteConflictDiffView(
+            localContent: widget.note['content']?.toString() ?? '',
+            remoteContent: version['content']?.toString() ?? '',
+            localLabel: widget.note['title']?.toString() ?? l10n.noteUntitled,
+            remoteLabel:
+                version['label']?.toString() ?? l10n.noteMetaVersionHistory,
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: Text(l10n.commonCancel),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(l10n.commonRestore),
           ),
         ],
-      ],
+      ),
+    );
+    if (!mounted || ok != true) return;
+    setState(() {
+      _restoring = true;
+      _restoreError = null;
+    });
+    try {
+      final restored = await widget.onRestoreVersion(
+        _noteId,
+        version['id'] as int,
+      );
+      if (mounted) Navigator.pop(context, {'restored_note': restored});
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _restoring = false;
+        _restoreError =
+            'Version not restored: Editor.Sync.Notes/restore — ${describeRequestFailure(error)}.';
+      });
+    }
+  }
+
+  Widget _versions(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
+    if (_history == null) return const SizedBox.shrink();
+    return FutureBuilder<List<Map<String, dynamic>>>(
+      future: _history,
+      builder: (context, snapshot) {
+        if (snapshot.connectionState != ConnectionState.done) {
+          return const Center(child: CircularProgressIndicator());
+        }
+        if (snapshot.hasError) {
+          return ListView(
+            padding: const EdgeInsets.all(16),
+            children: [
+              FeedbackText(
+                feedback: ActionFeedback(
+                  message:
+                      'Versions unavailable: Editor.Sync.Notes/history — ${describeRequestFailure(snapshot.error!)}.',
+                  isError: true,
+                ),
+              ),
+              TextButton(
+                onPressed: () => setState(() {
+                  _history = widget.onGetHistory(_noteId);
+                }),
+                child: Text(l10n.commonRetry),
+              ),
+            ],
+          );
+        }
+        final rows = snapshot.data ?? const [];
+        if (rows.isEmpty) return Center(child: Text(l10n.noteMetaNoVersions));
+        return ListView(
+          children: [
+            if (_restoring) const LinearProgressIndicator(),
+            if (_restoreError != null)
+              FeedbackText(
+                feedback: ActionFeedback(
+                  message: _restoreError!,
+                  isError: true,
+                ),
+              ),
+            for (final version in rows)
+              ListTile(
+                key: ValueKey("editor-version-${version['id']}"),
+                title: Text(
+                  version['label']?.toString() ?? l10n.noteMetaVersionHistory,
+                ),
+                subtitle: Text(
+                  formatCompactTimestamp(
+                    version['date_created']?.toString() ?? '',
+                  ),
+                ),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: _busy ? null : () => _previewVersion(version),
+              ),
+          ],
+        );
+      },
     );
   }
 
   @override
   Widget build(BuildContext context) {
-    return AlertDialog(
-      title: const Text('Note details'),
-      content: SizedBox(
-        width: 500,
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              _buildCoverSection(context),
-              const SizedBox(height: 16),
-              DropdownButtonFormField<int?>(
-                value: _courseId,
-                items: [
-                  const DropdownMenuItem<int?>(
-                    value: null,
-                    child: Text('No assigned course'),
+    final l10n = AppLocalizations.of(context);
+    final content = PopScope(
+      canPop: !_busy,
+      child: SafeArea(
+        child: Column(
+          children: [
+            if (_tabs.length > 1)
+              TabBar(
+                controller: _tabs,
+                tabs: [
+                  Tab(
+                    child: Text(
+                      l10n.noteMetaDetails,
+                      overflow: TextOverflow.ellipsis,
+                    ),
                   ),
-                  ...widget.courses.map(
-                    (course) => DropdownMenuItem<int?>(
-                      value: course['id'] as int,
-                      child: Text(course['title']?.toString() ?? 'Course'),
+                  Tab(
+                    child: Text(
+                      l10n.noteMetaVersionHistory,
+                      overflow: TextOverflow.ellipsis,
                     ),
                   ),
                 ],
-                onChanged: (value) => setState(() => _courseId = value),
-                decoration: const InputDecoration(
-                  labelText: 'Assigned course / plan',
-                  border: OutlineInputBorder(),
-                ),
               ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: _sectionController,
-                decoration: const InputDecoration(
-                  labelText: 'Section',
-                  border: OutlineInputBorder(),
-                ),
+            Expanded(
+              child: TabBarView(
+                controller: _tabs,
+                children: [
+                  _details(context),
+                  if (_tabs.length > 1) _versions(context),
+                ],
               ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: _descriptionController,
-                maxLines: 3,
-                decoration: const InputDecoration(
-                  labelText: 'Short description / comments',
-                  border: OutlineInputBorder(),
-                ),
+            ),
+            const Divider(height: 1),
+            Padding(
+              padding: const EdgeInsets.all(8),
+              child: OverflowBar(
+                alignment: MainAxisAlignment.end,
+                children: [
+                  TextButton(
+                    onPressed: _busy ? null : () => Navigator.pop(context),
+                    child: Text(l10n.commonCancel),
+                  ),
+                  if (_tabs.index == 0)
+                    FilledButton(
+                      onPressed: _busy
+                          ? null
+                          : () => Navigator.pop(context, {
+                                'description': _descriptionController.text,
+                                'section': _sectionController.text,
+                                'course_id': _courseId,
+                                'is_public': _isPublic,
+                                'custom_meta':
+                                    _customMetaController.serialize(),
+                              }),
+                      child: Text(l10n.commonSave),
+                    ),
+                ],
               ),
-              const SizedBox(height: 12),
-              SwitchListTile(
-                value: _isPublic,
-                onChanged: widget.allowPublicToggle
-                    ? (value) => setState(() => _isPublic = value)
-                    : null,
-                contentPadding: EdgeInsets.zero,
-                title: const Text('Public note'),
-                subtitle: Text(
-                  widget.allowPublicToggle
-                      ? 'Public notes appear in the recommendation feed.'
-                      : 'Sync this note to the cloud before making it public.',
-                ),
-              ),
-              const SizedBox(height: 16),
-              _buildCustomMetaSection(context),
-              const SizedBox(height: 16),
-              Text(
-                'Version history',
-                style: Theme.of(context).textTheme.titleMedium,
-              ),
-              const SizedBox(height: 8),
-              SizedBox(
-                height: 220,
-                child: FutureBuilder<List<Map<String, dynamic>>>(
-                  future: _historyFuture,
-                  builder: (context, snapshot) {
-                    final rows = snapshot.data ?? const [];
-                    if (rows.isEmpty) {
-                      return const Text('No saved versions yet.');
-                    }
-                    return ListView(
-                      children: [
-                        for (final version in rows)
-                          ListTile(
-                            dense: true,
-                            title:
-                                Text(version['label']?.toString() ?? 'Version'),
-                            subtitle:
-                                Text(version['date_created']?.toString() ?? ''),
-                            trailing: TextButton(
-                              onPressed: () async {
-                                final restored = await widget.onRestoreVersion(
-                                  widget.note['id'] as int,
-                                  version['id'] as int,
-                                );
-                                if (mounted) {
-                                  Navigator.of(context).pop({
-                                    'metadata': {
-                                      'description':
-                                          _descriptionController.text,
-                                      'section': _sectionController.text,
-                                      'course_id': _courseId,
-                                      'is_public': _isPublic,
-                                      'custom_meta':
-                                          _customMetaController.serialize(),
-                                    },
-                                    'restored_note': restored,
-                                  });
-                                }
-                              },
-                              child: const Text('Restore'),
-                            ),
-                          ),
-                      ],
-                    );
-                  },
-                ),
-              ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: const Text('Cancel'),
-        ),
-        FilledButton(
-          onPressed: () => Navigator.of(context).pop({
-            'description': _descriptionController.text,
-            'section': _sectionController.text,
-            'course_id': _courseId,
-            'is_public': _isPublic,
-            'custom_meta': _customMetaController.serialize(),
-          }),
-          child: const Text('Save'),
-        ),
-      ],
+    );
+    if (MediaQuery.sizeOf(context).width < 600)
+      return Dialog.fullscreen(child: content);
+    return Dialog(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 640, maxHeight: 680),
+        child: content,
+      ),
     );
   }
 }
 
-/// Compact save indicator shown beside the note title while editing.
 class _SaveStatus extends StatelessWidget {
   const _SaveStatus({
     required this.lastSavedAt,
-    required this.errorMessage,
+    required this.local,
+    required this.dirty,
     required this.saving,
   });
 
   final DateTime? lastSavedAt;
-  final String? errorMessage;
+  final bool local;
+  final bool dirty;
   final bool saving;
 
   @override
   Widget build(BuildContext context) {
-    if (saving) {
-      return const Text('Saving...');
-    }
-    if (errorMessage != null && errorMessage!.isNotEmpty) {
-      return Tooltip(
-        message: errorMessage!,
-        child: const Icon(
-          Icons.warning_amber_rounded,
-          color: Color(0xFFF59E0B),
-        ),
-      );
-    }
+    final l10n = AppLocalizations.of(context);
+    final message = saving
+        ? l10n.commonSaving
+        : dirty
+            ? l10n.editorNotSaved
+            : lastSavedAt == null
+                ? ''
+                : l10n.editorSavedAt(
+                    MaterialLocalizations.of(
+                      context,
+                    ).formatTimeOfDay(TimeOfDay.fromDateTime(lastSavedAt!)),
+                  );
     return Text(
-      lastSavedAt == null ? 'Not saved' : 'Saved ${_formatTime(lastSavedAt!)}',
+      local && !saving && !dirty
+          ? [l10n.feedLocalDraftBadge, if (message.isNotEmpty) message]
+              .join(' · ')
+          : message,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
       style: Theme.of(context).textTheme.bodySmall,
     );
   }

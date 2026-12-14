@@ -76,10 +76,30 @@ Future<String?> _sessionsWithout(FolderFs fs, NoteRecord n) async {
   return encodeFolderJson(key == null ? kept : {...(json as Map), key: kept});
 }
 
+/// A Markdown link can refer to files owned by another note. Scan the
+/// live files once per empty-trash request, including externally edited
+/// notes without an index entry. A read error aborts before deleting.
+Future<Set<String>> _referencedAssets(FolderFs fs) async {
+  final shared = <String>{};
+  if ((await listOrEmpty(fs, '$kAssetsDir/notes')).isEmpty) return shared;
+  final reference = RegExp(r'assets/notes/([0-9a-fA-F]{32})/');
+  for (final file in await listOrEmpty(fs, kNotesDir)) {
+    final path = '$kNotesDir/${file.name}';
+    if (!file.isFile || !(isNoteBodyPath(path) || isSidecarPath(path)))
+      continue;
+    final text = await readTextOrNull(fs, path) ?? '';
+    for (final match in reference.allMatches(text)) {
+      shared.add(match[1]!.toLowerCase());
+    }
+  }
+  return shared;
+}
+
 /// One trashed note, permanently (3.5): its files, `history/<hex>/`,
 /// `assets/notes/<hex>/`, its sessions, its pointer, and the
 /// `source_note_uuid` of its comment notes.
-Future<void> _purge(LocalHandlerContext ctx, NoteRecord n) async {
+Future<void> _purge(
+    LocalHandlerContext ctx, NoteRecord n, Set<String> shared) async {
   final hex = uuidHex(n.uuid);
   final writes = <JournalWrite>[];
   final sessions = await _sessionsWithout(ctx.fs, n);
@@ -102,7 +122,8 @@ Future<void> _purge(LocalHandlerContext ctx, NoteRecord n) async {
     JournalRemoval(n.path, expect: n.expect),
     JournalRemoval(n.sidecarPath),
     JournalRemoval('$kHistoryDir/$hex', directory: true),
-    JournalRemoval('$kAssetsDir/notes/$hex', directory: true),
+    if (!shared.contains(hex))
+      JournalRemoval('$kAssetsDir/notes/$hex', directory: true),
   ]));
 }
 
@@ -110,9 +131,10 @@ Future<void> _purge(LocalHandlerContext ctx, NoteRecord n) async {
 /// both note directories; each chunk then takes the next trashed note of
 /// the index and re-reads it (P1B-1).
 Future<LocalResponse> _empty(LocalHandlerContext ctx) async {
-  final total = await ctx.chunk(() async {
+  final (total, shared) = await ctx.chunk(() async {
     await refreshNoteListing(ctx, trashed: true);
-    return indexedNotes(ctx.index, live: false, trashed: true).length;
+    final total = indexedNotes(ctx.index, live: false, trashed: true).length;
+    return (total, total == 0 ? <String>{} : await _referencedAssets(ctx.fs));
   });
   var count = 0;
   final seen = <String>{};
@@ -128,7 +150,7 @@ Future<LocalResponse> _empty(LocalHandlerContext ctx) async {
           refreshOnMiss: false);
       if (next.isEmpty) return false;
       final n = next.single;
-      await _purge(ctx, n);
+      await _purge(ctx, n, shared);
       count++;
       ctx.setBusy(LocalFolderMessages.folderBusy('write', 'Emptying the trash',
           count, total < count ? count : total));

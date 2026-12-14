@@ -1,5 +1,5 @@
 name: planner_app
-description: Course planning and calendar app for Notechondria.
+description: Knowledge library and course collections for Notechondria.
 publish_to: "none"
 version: 0.1.0+1
 
@@ -27,7 +27,7 @@ dev_dependencies:
     sdk: flutter
 
   flutter_lints: ^3.0.1
-  # Test seam for the offline iCal import (fake file picker); pinned to
+  # Test seam for Markdown and archive imports (fake file picker); pinned to
   # the version file_selector already locks transitively.
   file_selector_platform_interface: 2.7.0
 

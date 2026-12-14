@@ -6,7 +6,6 @@ import '../folder_snapshots.dart';
 import '../note_codec.dart';
 import '../router.dart';
 import '../search_score.dart';
-import 'activity.dart' show heatmapWithCreatedNote, localDay;
 import 'lookup.dart';
 import 'records.dart';
 
@@ -30,7 +29,8 @@ NoteFrontmatter frontmatterWith(
     NoteFrontmatter(
       title: title ?? fm.title,
       uuid: uuid ?? fm.uuid,
-      courseSlug: identical(courseSlug, _keep) ? fm.courseSlug : courseSlug as String?,
+      courseSlug:
+          identical(courseSlug, _keep) ? fm.courseSlug : courseSlug as String?,
       isPublic: isPublic ?? fm.isPublic,
       editorMode: editorMode ?? fm.editorMode,
       lastEdit: lastEdit ?? fm.lastEdit,
@@ -80,7 +80,8 @@ Future<Map<String, Object?>> servedDetail(
     LocalHandlerContext ctx, String path) async {
   final n = await readNoteAt(ctx.fs, path);
   if (n == null) {
-    throw LocalHttpError(500,
+    throw LocalHttpError(
+        500,
         LocalFolderMessages.requestFailed(ctx.request.method, ctx.request.path,
             "'$path' could not be read back after the write"));
   }
@@ -125,15 +126,22 @@ Future<LocalResponse> _list(LocalHandlerContext ctx) async {
   var notes = indexedNotes(ctx.index, skip: ctx.skipPaths);
   final days = _windowDays[(q['window'] ?? 'all').trim().toLowerCase()];
   if (days != null) {
-    final since = ctx.now().toUtc().subtract(Duration(days: days)).toIso8601String();
-    notes = notes.where((n) => (n.dateCreated ?? since).compareTo(since) >= 0).toList();
+    final since =
+        ctx.now().toUtc().subtract(Duration(days: days)).toIso8601String();
+    notes = notes
+        .where((n) => (n.dateCreated ?? since).compareTo(since) >= 0)
+        .toList();
   }
   if (scope == 'private') notes = notes.where((n) => !n.isPublic).toList();
   if (scope == 'public') notes = notes.where((n) => n.isPublic).toList();
-  if (scope == 'all') ctx.log(LocalFolderLogLevel.info, LocalFolderMessages.publicNotesNotSearched);
+  if (scope == 'all')
+    ctx.log(
+        LocalFolderLogLevel.info, LocalFolderMessages.publicNotesNotSearched);
   if (courseParam.isNotEmpty) {
     if (const {'none', 'null', 'uncategorized'}.contains(courseParam)) {
-      notes = notes.where((n) => !courses.bySlug.containsKey(n.courseSlug)).toList();
+      notes = notes
+          .where((n) => !courses.bySlug.containsKey(n.courseSlug))
+          .toList();
     } else {
       final slug = courses.byId[int.tryParse(courseParam)]?.slug;
       notes = notes.where((n) => slug != null && n.courseSlug == slug).toList();
@@ -145,26 +153,36 @@ Future<LocalResponse> _list(LocalHandlerContext ctx) async {
   }
 
   if (query.isNotEmpty) {
-    // F25: the backend's note_search_score (search_score.dart). Every
-    // score reads the note's content, so each body is read, in parallel
-    // batches; order is score, then newest last_edit, then title.
-    final texts = await readInBatches(
-        notes, (IndexedNote n) => readTextOrNull(ctx.fs, n.path));
+    // Re-entering the route after a yield re-reads the current listing.
+    // Reuse a score only for the same body and sidecar in this request.
+    final pending = [
+      for (final note in notes)
+        if (!ctx.searchScores.containsKey((note.body, note.sidecar))) note,
+    ];
+    for (var i = 0; i < pending.length; i += kFolderReadBatch) {
+      final batch = pending.skip(i).take(kFolderReadBatch);
+      await Future.wait(batch.map((n) async {
+        final text = await readTextOrNull(ctx.fs, n.path);
+        ctx.searchScores[(n.body, n.sidecar)] = text == null
+            ? null
+            : noteSearchScore(
+                title: n.title,
+                description: n.description,
+                content: decodeNoteFile(text, path: n.path).body,
+                query: q['q'] ?? '',
+              )?.$1;
+      }));
+      if (ctx.pageFull && i + kFolderReadBatch < pending.length)
+        ctx.nextReadPage();
+    }
     final ranked = <(double, int, IndexedNote)>[];
-    for (var i = 0; i < notes.length; i++) {
-      final n = notes[i];
-      final text = texts[i];
-      if (text == null) continue;
-      final score = noteSearchScore(
-          title: n.title,
-          description: n.description,
-          content: decodeNoteFile(text, path: n.path).body,
-          query: q['q'] ?? '');
+    for (final n in notes) {
+      final score = ctx.searchScores[(n.body, n.sidecar)];
       if (score == null) continue;
-      final edited = DateTime.tryParse(n.lastEditOrModified)
-              ?.millisecondsSinceEpoch ??
-          n.body.lastModified;
-      ranked.add((score.$1, edited, n));
+      final edited =
+          DateTime.tryParse(n.lastEditOrModified)?.millisecondsSinceEpoch ??
+              n.body.lastModified;
+      ranked.add((score, edited, n));
     }
     ranked.sort((a, b) {
       final s = b.$1.compareTo(a.$1);
@@ -216,12 +234,14 @@ String? _bodyText(BodyFields b, String? fallback) {
 Future<CourseRecord?> _courseFor(LocalHandlerContext ctx, int? id) async {
   if (id == null) return null;
   final course = CourseLookup(await readCourses(ctx.fs)).byId[id];
-  if (course == null) throw LocalHttpError(404, LocalFolderMessages.courseNotFound(id));
+  if (course == null)
+    throw LocalHttpError(404, LocalFolderMessages.courseNotFound(id));
   return course;
 }
 
 Future<LocalResponse> _create(LocalHandlerContext ctx) async {
-  final b = BodyFields(ctx.request.body, consequence: 'Note not saved', process: 'notes');
+  final b = BodyFields(ctx.request.body,
+      consequence: 'Note not saved', process: 'notes');
   final title = b.string('title', maxLength: 100, required: true)!;
   final course = await _courseFor(ctx, b.integer('course_id'));
   final description = b.string('description') ?? '';
@@ -230,10 +250,12 @@ Future<LocalResponse> _create(LocalHandlerContext ctx) async {
   final draftId = b.string('client_draft_id', maxLength: 64);
   final clientDraftId = draftId == null || draftId.isEmpty ? null : draftId;
   final profile = await FolderProfile.read(ctx.fs, folderName: ctx.folderName);
-  final editorMode = b.choice('editor_mode', const {'G', 'B', 'P'}) ?? profile.editorMode;
+  final editorMode =
+      b.choice('editor_mode', const {'G', 'B', 'P'}) ?? profile.editorMode;
   final noteType = b.choice('note_type', const {'N', 'C'}) ?? 'N';
   final sourceUuid = b.string('source_note_uuid');
-  if (sourceUuid != null && !isUuid(sourceUuid)) throw b.bad('source_note_uuid must be a UUID');
+  if (sourceUuid != null && !isUuid(sourceUuid))
+    throw b.bad('source_note_uuid must be a UUID');
   final now = _now(ctx);
   // Live notes come before trashed ones and the last match wins, as with
   // the full read of 0.1.200. No skip set: a note a stuck journal record
@@ -249,8 +271,11 @@ Future<LocalResponse> _create(LocalHandlerContext ctx) async {
     final n = existing;
     final livePath = noteBodyPath(n.stem);
     final fm = frontmatterWith(n.frontmatter,
-        title: title, courseSlug: course?.slug, isPublic: isPublic,
-        editorMode: editorMode, lastEdit: now);
+        title: title,
+        courseSlug: course?.slug,
+        isPublic: isPublic,
+        editorMode: editorMode,
+        lastEdit: now);
     final sidecar = sidecarWith(n.sidecar, {
       'description': description,
       'metadata_json': b.string('metadata_json') ?? '',
@@ -279,7 +304,10 @@ Future<LocalResponse> _create(LocalHandlerContext ctx) async {
   }
   final manifest = await readFolderManifest(ctx.fs);
   if (manifest == null) {
-    throw LocalHttpError(503, LocalFolderMessages.manifestMissing(ctx.folderName, importPending: false));
+    throw LocalHttpError(
+        503,
+        LocalFolderMessages.manifestMissing(ctx.folderName,
+            importPending: false));
   }
   final (updated, id) = manifest.allocate('note');
   final uuid = newUuidV4();
@@ -289,8 +317,13 @@ Future<LocalResponse> _create(LocalHandlerContext ctx) async {
     source = null;
   }
   final fm = NoteFrontmatter(
-      title: title, uuid: uuid, courseSlug: course?.slug, isPublic: isPublic,
-      editorMode: editorMode, lastEdit: now, dateCreated: now);
+      title: title,
+      uuid: uuid,
+      courseSlug: course?.slug,
+      isPublic: isPublic,
+      editorMode: editorMode,
+      lastEdit: now,
+      dateCreated: now);
   final sidecar = NoteSidecar(
     id: id,
     uuid: uuid,
@@ -303,29 +336,22 @@ Future<LocalResponse> _create(LocalHandlerContext ctx) async {
     description: description,
     wordCount: wordCountOf(content),
   );
-  // F38: `record_note_activity(note, note_word_count(note), CREATED)`; the
-  // backend counts the blocks built from content, else description, else
-  // title.
-  final heatmap = await heatmapWithCreatedNote(
-      ctx,
-      localDay(ctx.now()),
-      wordCountOf(content.isNotEmpty
-          ? content
-          : (description.isNotEmpty ? description : title)));
   await ctx.commit(ctx.journal.newRecord([
     JournalWrite(path, encodeNoteFile(fm, content, path: path)),
     JournalWrite(sidecarPathForBody(path), sidecar.encode()),
     JournalWrite(kManifestPath, updated.encode()),
-    if (heatmap != null) JournalWrite(kPlannerHeatmapPath, heatmap),
   ]));
   return LocalResponse(201, await servedDetail(ctx, path));
 }
 
 Future<LocalResponse> _update(LocalHandlerContext ctx, NoteRecord n,
     {bool canEdit = false}) async {
-  final b = BodyFields(ctx.request.body, consequence: 'Note not saved', process: 'notes');
-  final title = b.has('title') ? b.string('title', maxLength: 100, required: true) : null;
-  final course = b.has('course_id') ? await _courseFor(ctx, b.integer('course_id')) : null;
+  final b = BodyFields(ctx.request.body,
+      consequence: 'Note not saved', process: 'notes');
+  final title =
+      b.has('title') ? b.string('title', maxLength: 100, required: true) : null;
+  final course =
+      b.has('course_id') ? await _courseFor(ctx, b.integer('course_id')) : null;
   final body = _bodyText(b, null) ?? n.note.body;
   final fm = frontmatterWith(n.frontmatter,
       title: title,
@@ -335,13 +361,15 @@ Future<LocalResponse> _update(LocalHandlerContext ctx, NoteRecord n,
       lastEdit: _now(ctx));
   final sidecar = sidecarWith(n.sidecar, {
     if (b.has('description')) 'description': b.string('description') ?? '',
-    if (b.has('metadata_json')) 'metadata_json': b.string('metadata_json') ?? '',
+    if (b.has('metadata_json'))
+      'metadata_json': b.string('metadata_json') ?? '',
     if (b.has('custom_meta')) 'custom_meta': b.string('custom_meta') ?? '',
     'word_count': wordCountOf(body),
   });
   final plan = await overwriteSnapshot(ctx, n);
   await ctx.commit(ctx.journal.newRecord([
-    JournalWrite(n.path, encodeNoteFile(fm, body, path: n.path), expect: n.expect),
+    JournalWrite(n.path, encodeNoteFile(fm, body, path: n.path),
+        expect: n.expect),
     JournalWrite(n.sidecarPath, sidecar.encode()),
     ...snapshotWrites(plan),
   ], snapshotRemovals(plan)));
@@ -368,25 +396,30 @@ Future<LocalResponse> _delete(LocalHandlerContext ctx, NoteRecord n) async {
       verify: (c) =>
           c.sidecar.sourceNoteUuid == n.uuid && c.frontmatter.isPublic);
   for (final c in comments) {
-    writes.add(JournalWrite(c.path,
-        encodeNoteFile(frontmatterWith(c.frontmatter, isPublic: false), c.note.body,
+    writes.add(JournalWrite(
+        c.path,
+        encodeNoteFile(
+            frontmatterWith(c.frontmatter, isPublic: false), c.note.body,
             path: c.path),
         expect: c.expect));
   }
   final bin = await readRecycleBin(ctx.fs);
-  final course = CourseLookup(await readCourses(ctx.fs)).bySlug[n.frontmatter.courseSlug];
-  writes.add(JournalWrite(kRecycleBinPath, encodeRecycleBin([
-    ...bin.where((i) => i['id'] != n.id),
-    {
-      'id': n.id,
-      'uuid': n.uuid,
-      'item_type': 'note',
-      'path': trashPath,
-      'deleted_at': now,
-      'title': n.frontmatter.title,
-      'course_id': course?.id,
-    },
-  ])));
+  final course =
+      CourseLookup(await readCourses(ctx.fs)).bySlug[n.frontmatter.courseSlug];
+  writes.add(JournalWrite(
+      kRecycleBinPath,
+      encodeRecycleBin([
+        ...bin.where((i) => i['id'] != n.id),
+        {
+          'id': n.id,
+          'uuid': n.uuid,
+          'item_type': 'note',
+          'path': trashPath,
+          'deleted_at': now,
+          'title': n.frontmatter.title,
+          'course_id': course?.id,
+        },
+      ])));
   await ctx.commit(ctx.journal.newRecord(writes, [
     JournalRemoval(n.path, expect: n.expect),
     JournalRemoval(n.sidecarPath),
@@ -398,9 +431,12 @@ Future<LocalResponse> _delete(LocalHandlerContext ctx, NoteRecord n) async {
 List<LocalRoute> noteRoutes() => [
       LocalRoute('GET', 'notes', _list),
       LocalRoute('POST', 'notes', _create),
-      LocalRoute('GET', 'notes/{id}', (ctx) async => _detail(ctx, await _liveById(ctx))),
-      LocalRoute('PATCH', 'notes/{id}', (ctx) async => _update(ctx, await _liveById(ctx))),
-      LocalRoute('DELETE', 'notes/{id}', (ctx) async => _delete(ctx, await _liveById(ctx))),
+      LocalRoute('GET', 'notes/{id}',
+          (ctx) async => _detail(ctx, await _liveById(ctx))),
+      LocalRoute('PATCH', 'notes/{id}',
+          (ctx) async => _update(ctx, await _liveById(ctx))),
+      LocalRoute('DELETE', 'notes/{id}',
+          (ctx) async => _delete(ctx, await _liveById(ctx))),
       LocalRoute('GET', 'notes/uuid/{uuid}',
           (ctx) async => _detail(ctx, await _liveByUuid(ctx))),
       LocalRoute('PATCH', 'notes/uuid/{uuid}',

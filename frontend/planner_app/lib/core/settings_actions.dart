@@ -1,6 +1,6 @@
 part of notechondria_frontend;
 
-/// Settings page save + avatar + planner event CRUD.
+/// Settings and avatar changes.
 extension _AppShellSettingsActionsX on _AppShellState {
   Future<ActionFeedback> _updateSettings(
     String username,
@@ -11,8 +11,6 @@ extension _AppShellSettingsActionsX on _AppShellState {
     String themePreset,
     String themeMode,
     String apiBaseUrl,
-    double deadlineTimeWeight,
-    double deadlineImportanceWeight,
   ) async {
     final currentSettings = Map<String, dynamic>.from(_settings ?? const {});
     final currentProfile = Map<String, dynamic>.from(_profile ?? const {});
@@ -24,17 +22,14 @@ extension _AppShellSettingsActionsX on _AppShellState {
         '';
     final currentMotto = currentSettings['motto']?.toString() ?? '';
     final currentSocialLink = currentSettings['social_link']?.toString() ?? '';
-    final currentEditorMode = currentSettings['editor_mode']?.toString() ?? 'P';
+    final currentEditorMode = currentSettings['editor_mode']?.toString() ??
+        _localSettings['editor_mode']?.toString() ??
+        'P';
     final currentThemePreset =
         _localSettings['theme_preset']?.toString() ?? 'teal';
     final currentThemeMode = _localSettings['theme_mode']?.toString() ?? 'S';
     final currentApiBase =
         _localSettings['api_base_url']?.toString() ?? _defaultApiBaseUrl();
-    final currentDeadlineTimeWeight =
-        (_localSettings['deadline_time_weight'] as num?)?.toDouble() ?? 1.0;
-    final currentDeadlineImportanceWeight =
-        (_localSettings['deadline_importance_weight'] as num?)?.toDouble() ??
-            1.0;
     final nextApiBase =
         apiBaseUrl.trim().isEmpty || apiBaseUrl.trim().startsWith('/')
             ? _defaultApiBaseUrl()
@@ -63,9 +58,7 @@ extension _AppShellSettingsActionsX on _AppShellState {
     }
     final localSettingsChanged = themePreset != currentThemePreset ||
         themeMode != currentThemeMode ||
-        !_sameTrimmedValue(nextApiBase, currentApiBase) ||
-        deadlineTimeWeight != currentDeadlineTimeWeight ||
-        deadlineImportanceWeight != currentDeadlineImportanceWeight;
+        !_sameTrimmedValue(nextApiBase, currentApiBase);
     if (themePreset != currentThemePreset || themeMode != currentThemeMode) {
       changedFields.add('theme');
     }
@@ -79,18 +72,16 @@ extension _AppShellSettingsActionsX on _AppShellState {
       if (client is HttpNotechondriaClient) {
         final handshake = await client.verifyHandshake(nextApiBase);
         if (!handshake.ok) {
-          final cause = (handshake.error ?? 'no reason reported')
-              .replaceFirst(RegExp(r'\.$'), '');
+          final cause = (handshake.error ?? 'no reason reported').replaceFirst(
+            RegExp(r'\.$'),
+            '',
+          );
           return ActionFeedback(
             message: 'API base not changed: Planner.Sync.Settings/save '
                 '\u2014 handshake with $nextApiBase failed: $cause.',
           );
         }
       }
-    }
-    if (deadlineTimeWeight != currentDeadlineTimeWeight ||
-        deadlineImportanceWeight != currentDeadlineImportanceWeight) {
-      changedFields.add('deadline ordering');
     }
     final updatedAt = DateTime.now().toUtc().toIso8601String();
     await _applyLocalAppSettings({
@@ -99,11 +90,9 @@ extension _AppShellSettingsActionsX on _AppShellState {
         themeMode: themeMode,
         apiBaseUrl: nextApiBase,
       ),
-      'deadline_time_weight': deadlineTimeWeight,
-      'deadline_importance_weight': deadlineImportanceWeight,
       'updated_at': updatedAt,
+      'editor_mode': editorMode,
     });
-    _activityWeek = _buildOfflineActivityWeek();
     _localStats = {
       ..._localStats,
       'settings_saves':
@@ -112,16 +101,18 @@ extension _AppShellSettingsActionsX on _AppShellState {
     await persistLocalStats();
     if (remotePayload.isEmpty && !localSettingsChanged) {
       return const ActionFeedback(
-          message: 'No settings changes: '
-              'Planner.Sync.Settings/save \u2014 '
-              'nothing to save.');
+        message: 'No settings changes: '
+            'Planner.Sync.Settings/save \u2014 '
+            'nothing to save.',
+      );
     }
     final token = _token;
     if (token == null || token.isEmpty) {
       return const ActionFeedback(
-          message: 'Settings saved locally: '
-              'Planner.Sync.Settings/save \u2014 '
-              'no cloud session; will push on next sign-in.');
+        message: 'Settings saved locally: '
+            'Planner.Sync.Settings/save \u2014 '
+            'no cloud session; will push on next sign-in.',
+      );
     }
     try {
       if (localSettingsChanged) {
@@ -135,8 +126,6 @@ extension _AppShellSettingsActionsX on _AppShellState {
               themeMode: themeMode,
               apiBaseUrl: nextApiBase,
             ),
-            'deadline_time_weight': deadlineTimeWeight,
-            'deadline_importance_weight': deadlineImportanceWeight,
           },
           'app_settings_updated_at': updatedAt,
         });
@@ -164,11 +153,12 @@ extension _AppShellSettingsActionsX on _AppShellState {
         level: DebugLogLevel.info,
         source: 'Planner.Sync.Settings/save',
         message: 'Settings saved: Planner.Sync.Settings/save \u2014 '
-            '$summary pushed to cloud.',
+            '$summary saved to ${inFolderMode ? 'folder' : 'cloud'}.',
       );
       return ActionFeedback(
-          message: 'Settings saved: Planner.Sync.Settings/save \u2014 '
-              '$summary updated.');
+        message: 'Settings saved: Planner.Sync.Settings/save \u2014 '
+            '$summary updated.',
+      );
     } catch (error) {
       final detail = error.toString().replaceFirst('Exception: ', '');
       final fallbackUsername = _profile?['username'];
@@ -183,9 +173,6 @@ extension _AppShellSettingsActionsX on _AppShellState {
         if (localSettingsChanged) 'theme_preset': themePreset,
         if (localSettingsChanged) 'theme_mode': themeMode,
         if (localSettingsChanged) 'api_base_url': nextApiBase,
-        if (localSettingsChanged) 'deadline_time_weight': deadlineTimeWeight,
-        if (localSettingsChanged)
-          'deadline_importance_weight': deadlineImportanceWeight,
       };
       _profile = {
         ...?_profile,
@@ -206,71 +193,14 @@ extension _AppShellSettingsActionsX on _AppShellState {
       log(
         level: DebugLogLevel.warning,
         source: 'Planner.Sync.Settings/save',
-        message: 'Settings saved locally, cloud push deferred: '
+        message: 'Settings saved locally, sync deferred: '
             'Planner.Sync.Settings/save \u2014 '
-            'remote update for $summary failed ($detail).',
+            'update for $summary failed ($detail).',
       );
       return ActionFeedback(
         message: 'Settings saved locally: '
             'Planner.Sync.Settings/save \u2014 '
-            'sync pending for $summary (cloud: $detail).',
-      );
-    }
-  }
-
-  Future<ActionFeedback> _createPlannerEvent(
-    String title,
-    DateTime eventDate,
-    int difficultyWeight,
-    String description, {
-    int? courseId,
-  }) async {
-    final token = _token;
-    if (token == null || token.isEmpty) {
-      final event = _buildLocalPlannerEvent(
-        title: title,
-        eventDate: eventDate,
-        difficultyWeight: difficultyWeight,
-        description: description,
-        courseId: courseId,
-      );
-      _plannerEvents = [event, ..._plannerEvents];
-      _activityWeek = _buildOfflineActivityWeek();
-      refreshState();
-      await _persistLocalCache();
-      log(
-        level: DebugLogLevel.info,
-        source: 'Planner.Sync.Events/create_local',
-        message: "Local planner event created: "
-            "Planner.Sync.Events/create_local \u2014 "
-            "'${event['title']}' queued for sync on next sign-in.",
-      );
-      return const ActionFeedback(
-          message: 'Planner event saved locally: '
-              'Planner.Sync.Events/create_local \u2014 '
-              'queued for sync on next sign-in.');
-    }
-    try {
-      await widget.client.createPlannerEvent(token, {
-        'title': title,
-        'event_date': _dateOnly(eventDate).toIso8601String().split('T').first,
-        'starts_at': eventDate.toIso8601String(),
-        'ends_at': eventDate.add(const Duration(hours: 1)).toIso8601String(),
-        'difficulty_weight': difficultyWeight,
-        'description': description,
-        'course_id': courseId,
-      });
-      await _loadActivityWeek(startDate: _activityWeekStart);
-      return const ActionFeedback(
-          message: 'Planner event created: '
-              'Planner.Sync.Events/create \u2014 '
-              'added to the activity heatmap.');
-    } catch (error) {
-      final cause = error.toString().replaceFirst('Exception: ', '');
-      return ActionFeedback(
-        message: 'Planner event not created: '
-            'Planner.Sync.Events/create \u2014 $cause.',
-        isError: true,
+            'sync pending for $summary ($detail).',
       );
     }
   }
@@ -286,17 +216,13 @@ extension _AppShellSettingsActionsX on _AppShellState {
       );
     }
     try {
-      final file = await openFile(
-        acceptedTypeGroups: const [
-          XTypeGroup(
-              label: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp']),
-        ],
-      );
+      final file = await openFile(acceptedTypeGroups: imageFileTypes());
       if (file == null) {
         return const ActionFeedback(
-            message: 'Avatar update cancelled: '
-                'Planner.Sync.Settings/avatar.upload \u2014 '
-                'user closed the file picker without selecting a file.');
+          message: 'Avatar update cancelled: '
+              'Planner.Sync.Settings/avatar.upload \u2014 '
+              'user closed the file picker without selecting a file.',
+        );
       }
       final updated = await widget.client.uploadAvatar(token, file);
       _localStats = {
@@ -322,9 +248,10 @@ extension _AppShellSettingsActionsX on _AppShellState {
             'server accepted new image.',
       );
       return const ActionFeedback(
-          message: 'Avatar updated: '
-              'Planner.Sync.Settings/avatar.upload \u2014 '
-              'server accepted new image.');
+        message: 'Avatar updated: '
+            'Planner.Sync.Settings/avatar.upload \u2014 '
+            'server accepted new image.',
+      );
     } catch (error) {
       final cause = error.toString().replaceFirst('Exception: ', '');
       log(
@@ -334,50 +261,9 @@ extension _AppShellSettingsActionsX on _AppShellState {
             'Planner.Sync.Settings/avatar.upload \u2014 $cause.',
       );
       return ActionFeedback(
-          message: 'Avatar not updated: '
-              'Planner.Sync.Settings/avatar.upload \u2014 $cause.',
-          isError: true);
-    }
-  }
-
-  Future<void> _loadActivityWeek({DateTime? startDate}) async {
-    final token = _token;
-    final effectiveStart = _dateOnly(startDate ?? _activityWeekStart);
-    if (token == null || token.isEmpty) {
-      // Signed out: there is no per-week server data, so render the
-      // offline activity board built from local planner events instead
-      // of no-op'ing (which left the Activity view blank when navigating
-      // weeks offline).
-      _activityWeekStart = effectiveStart;
-      _activityWeek = _buildOfflineActivityWeek();
-      refreshState();
-      return;
-    }
-    try {
-      final week = await widget.client.getActivityWeek(
-        token,
-        startDate: effectiveStart.toIso8601String().split('T').first,
-      );
-      _activityWeekStart = effectiveStart;
-      _activityWeek = _withLocalCalendarEvents(week);
-      refreshState();
-      log(
-        level: DebugLogLevel.debug,
-        source: 'Planner.Sync.Activity/load_week',
-        message: 'Activity week loaded: '
-            'Planner.Sync.Activity/load_week \u2014 '
-            'week starting ${effectiveStart.toIso8601String().split('T').first} '
-            'pulled from server.',
-      );
-    } catch (error) {
-      final cause = error.toString().replaceFirst('Exception: ', '');
-      _errorMessage = cause;
-      refreshState();
-      log(
-        level: DebugLogLevel.error,
-        source: 'Planner.Sync.Activity/load_week',
-        message: 'Activity week not loaded: '
-            'Planner.Sync.Activity/load_week \u2014 $cause.',
+        message: 'Avatar not updated: '
+            'Planner.Sync.Settings/avatar.upload \u2014 $cause.',
+        isError: true,
       );
     }
   }

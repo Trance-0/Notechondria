@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../l10n/app_localizations.dart';
+import '../local_folder/folder_archive_bridge.dart';
 import '../local_folder/folder_messages.dart';
 import '../local_folder/folder_pick_flow.dart';
 import '../local_folder/handle_store.dart';
@@ -19,12 +20,13 @@ import 'auth_dialogs.dart' show FeedbackText;
 // 1.8 messages stay English. The constants below are the English labels.
 
 const String kLocalFolderOptionLabel = 'Use a local folder (no account)';
-const String kLocalFolderOptionLine = 'Notes, courses, and planner data are '
+const String kLocalFolderOptionLine = 'Notes, posts, and courses are '
     'saved as files in a folder you choose. No account is needed, and none of '
     'this data is sent to the Notechondria server.';
 const String kRememberFolderLabel = 'Remember this folder on this browser';
 
-String useConnectedFolderLabel(String name) => "Use the connected folder '$name'";
+String useConnectedFolderLabel(String name) =>
+    "Use the connected folder '$name'";
 
 class LocalFolderSignInOption extends StatefulWidget {
   const LocalFolderSignInOption({
@@ -65,11 +67,10 @@ class _LocalFolderSignInOptionState extends State<LocalFolderSignInOption> {
 
   /// The connected folder of 2.10, when this app is not using it. After a
   /// Disconnect in this tab the shared key is gone, so there is none.
-  StorageModeRecord? get _connected =>
-      _c.storageMode == StorageMode.folder ||
-              _c.disconnectReason == DisconnectReason.thisTab
-          ? null
-          : _c.record;
+  StorageModeRecord? get _connected => _c.storageMode == StorageMode.folder ||
+          _c.disconnectReason == DisconnectReason.thisTab
+      ? null
+      : _c.record;
 
   @override
   void initState() {
@@ -77,9 +78,8 @@ class _LocalFolderSignInOptionState extends State<LocalFolderSignInOption> {
     if (_connected?.remember ?? false) _c.preloadRememberedHandle();
   }
 
-  void _show(String message, {bool error = true}) =>
-      setState(() => _feedback = ActionFeedback(
-          message: scrubSessionSentinels(message), isError: error));
+  void _show(String message, {bool error = true}) => setState(() => _feedback =
+      ActionFeedback(message: scrubSessionSentinels(message), isError: error));
 
   Future<void> _run(Future<void> Function() body) async {
     setState(() => _busy = true);
@@ -88,6 +88,7 @@ class _LocalFolderSignInOptionState extends State<LocalFolderSignInOption> {
     } catch (error) {
       // connectPicked states its refusals as 1.8 StateErrors; anything else
       // came from the picker or the folder.
+      if (!mounted) return;
       _show(error is StateError
           ? error.message
           : LocalFolderMessages.pickFailed('$error'));
@@ -155,8 +156,8 @@ class _LocalFolderSignInOptionState extends State<LocalFolderSignInOption> {
     setState(() => _noticeAcked = true);
     await _run(() async {
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(kLocalFolderNoticeAckKey,
-          _c.now().toUtc().toIso8601String());
+      await prefs.setString(
+          kLocalFolderNoticeAckKey, _c.now().toUtc().toIso8601String());
       await _afterPick(await picking);
     });
   }
@@ -167,12 +168,23 @@ class _LocalFolderSignInOptionState extends State<LocalFolderSignInOption> {
     if (pick.manifest != null) return _connect(pick);
     setState(() {
       _pending = pick;
-      _feedback = pick.isEmpty
+      _feedback = pick.isEmpty ||
+              pick.syncManifest != null ||
+              pick.interruptedArchive != null
           ? null
           : ActionFeedback(
-              message: scrubSessionSentinels(LocalFolderMessages.connectNonEmpty(
-                  pick.folder.name, pick.entryCount)),
+              message: scrubSessionSentinels(
+                  LocalFolderMessages.connectNonEmpty(
+                      pick.folder.name, pick.entryCount)),
               isError: true);
+    });
+  }
+
+  void _startArchive(ConnectPick pick) {
+    final archive = pickFolderArchive(_c, pick, context: context);
+    _run(() async {
+      final restored = await archive;
+      if (mounted && restored != null) await _connect(restored);
     });
   }
 
@@ -245,21 +257,36 @@ class _LocalFolderSignInOptionState extends State<LocalFolderSignInOption> {
           const SizedBox(height: 4),
           Text(l10n.localFolderFallbackLine, style: theme.textTheme.bodySmall),
         ],
+        if (pending?.syncManifest != null)
+          Text(l10n.localFolderConnectAnyway(pending!.folder.name)),
+        if (pending?.interruptedArchive != null)
+          Text(pending!.interruptedArchive!),
         if (pending != null)
           Wrap(spacing: 8, children: [
-            FilledButton(
+            if (pending.interruptedArchive == null)
+              FilledButton(
+                onPressed: _busy
+                    ? null
+                    : () => _run(
+                        () => _connect(pending, confirmed: !pending.isEmpty)),
+                child: Text(pending.syncManifest != null
+                    ? l10n.localFolderAdoptClone
+                    : pending.isEmpty
+                        ? l10n.localFolderStartEmpty
+                        : l10n.localFolderConnectAnyway(pending.folder.name)),
+              ),
+            if (pending.isEmpty || pending.interruptedArchive != null)
+              OutlinedButton(
+                onPressed: _busy ? null : () => _startArchive(pending),
+                child: Text(l10n.localFolderStartArchive),
+              ),
+            TextButton(
               onPressed: _busy
                   ? null
-                  : () => _run(() => _connect(pending, confirmed: !pending.isEmpty)),
-              child: Text(pending.isEmpty
-                  ? l10n.localFolderStartEmpty
-                  : l10n.localFolderConnectAnyway(pending.folder.name)),
-            ),
-            TextButton(
-              onPressed: () => setState(() {
-                _pending = null;
-                _feedback = null;
-              }),
+                  : () => setState(() {
+                        _pending = null;
+                        _feedback = null;
+                      }),
               child: Text(l10n.commonCancel),
             ),
           ]),

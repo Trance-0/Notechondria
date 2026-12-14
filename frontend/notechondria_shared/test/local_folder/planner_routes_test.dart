@@ -314,9 +314,8 @@ void main() {
       expect(cell['future_value'], 5);
       expect(cell['intensity'], 4);
       final page = mapOf(await callApi(c, 'GET', '/front-page/'));
-      final upcoming = (page['upcoming_events'] as List).cast<Map>();
-      expect(upcoming.map((e) => e['title']), ['e2', 'e3']);
-      expect(upcoming.first.keys.toSet(), _eventKeys);
+      expect(page.containsKey('upcoming_events'), isFalse);
+      expect(page.containsKey('heatmap'), isFalse);
     });
   });
 

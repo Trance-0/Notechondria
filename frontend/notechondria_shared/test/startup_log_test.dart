@@ -126,6 +126,65 @@ void main() {
     });
   });
 
+  test('redaction keeps the request path, omits private fields and is stable',
+      () {
+    const raw = 'session token expired at '
+        'https://private-user:private-pass@host.test/notes/?q=private-search#private-id '
+        '{"client_secret":"private value","access_token":"private-token"} '
+        'Authorization: token private-auth; Cookie: private-cookie; '
+        'new prefix private-prefix; Casdoor identity \'private-user\' '
+        'ntc_privatekey ghp_privatekey eyJprivate.a.b';
+    final clean = redactLogText(raw);
+    expect(
+        clean, contains('session token expired at https://host.test/notes/'));
+    expect(clean, isNot(contains('private')));
+    expect(redactLogText(clean), clean);
+    expect(redactLogText('Bad state: bad; HTTP code: 503; state=private-state'),
+        'Bad state: bad; HTTP code: 503; state=<redacted>');
+    expect(redactLogText('notes: 6, HTTP 403; tokens_used=12'),
+        'notes: 6, HTTP 403; tokens_used=12');
+  });
+
+  test(
+      'the debug cache omits nested credential keys without changing its source',
+      () {
+    final controller = DebugLogController();
+    addTearDown(controller.dispose);
+    final source = {
+      'settings': {'api_key_prefix': 'private-prefix', 'theme': 'teal'},
+      'session': {
+        'token_present': true,
+        'profile': {'access_token': 'private-token'}
+      },
+      'drafts': [
+        {'custom_meta': '{"github_token":"private-pat","tag":"public"}'}
+      ],
+    };
+    controller.bindCacheProvider(() => source);
+    final cache = controller.snapshotCache().toString();
+    expect(cache, isNot(contains('private')));
+    expect(cache, contains('teal'));
+    expect(cache, contains('public'));
+    expect(cache, contains('token_present'));
+    expect(source.toString(), contains('private-token'));
+  });
+
+  testWidgets('saved, rendered and restored logs use the same privacy rules',
+      (tester) async {
+    await tester.pumpWidget(const _LogHost());
+    final state = tester.state<_LogHostState>(find.byType(_LogHost));
+    state.log(
+        source: 'Test/auth?code=private-code',
+        message:
+            'request to https://host.test/path#private-hash with Bearer private-bearer');
+    expect(state.uiLogs.single, isNot(contains('private')));
+    expect(state.logController.entries.single.toPersistedString(),
+        state.uiLogs.single);
+    final restored =
+        DebugLogEntry.fromPersistedString('[legacy] token=private-token');
+    expect(restored.toPersistedString(), isNot(contains('private')));
+  });
+
   group('HttpClientInternalsMixin logging', () {
     test('a failed request logs host, path, duration, and the cause',
         () async {
@@ -192,6 +251,19 @@ void main() {
       final en = await AppLocalizations.delegate.load(const Locale('en'));
       expect(friendlyError(en, caught), en.errorServer('Test.HTTP/response'));
     });
+  });
+
+  testWidgets('request bursts retain the transfer summary and newest response',
+      (tester) async {
+    await tester.pumpWidget(const _LogHost());
+    final state = tester.state<_LogHostState>(find.byType(_LogHost));
+    state.log(level: DebugLogLevel.info, message: 'Browser data moved');
+    for (var i = 0; i < 150; i++) {
+      state.log(message: 'GET /notes/$i');
+    }
+    expect(state.uiLogs, hasLength(state.uiLogCapacity));
+    expect(state.uiLogs.first, contains('GET /notes/149'));
+    expect(state.uiLogs.last, contains('Browser data moved'));
   });
 
   group('AppShellLogMixin.startupStep', () {

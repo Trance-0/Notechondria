@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../local_folder/local_folder_boot.dart';
 import '../local_folder/local_folder_controller.dart';
 import '../utils/folder_aware_image.dart';
 
@@ -50,9 +51,13 @@ class NoteCoverImage extends StatelessWidget {
   /// folder mode, where such a URL shows the barcode fallback.
   final LocalFolderController? folder;
 
+  static bool canLoad(String? url, LocalFolderController? folder) =>
+      url != null && url.isNotEmpty &&
+      (folder?.storageMode != StorageMode.folder || isFolderUrl(url));
+
   @override
   Widget build(BuildContext context) {
-    final hasImage = imageUrl != null && imageUrl!.isNotEmpty;
+    final hasImage = canLoad(imageUrl, folder);
     final scheme = Theme.of(context).colorScheme;
     return ClipRRect(
       borderRadius: BorderRadius.circular(borderRadius),

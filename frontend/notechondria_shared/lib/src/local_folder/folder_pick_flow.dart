@@ -1,6 +1,7 @@
 import 'folder_fs.dart';
 import 'folder_layout.dart';
 import 'folder_messages.dart';
+import 'secret_denylist.dart';
 
 // "Choose '<name>' again" (2.9) and the copy check (3.7). The picker is
 // always the first browser call of its click handler; only after it returns
@@ -66,6 +67,8 @@ class ConnectPick {
     required this.manifest,
     required this.entryCount,
     this.refusal,
+    this.syncManifest,
+    this.interruptedArchive,
   });
 
   final FolderFs folder;
@@ -80,6 +83,11 @@ class ConnectPick {
 
   /// Set when the folder cannot be used (a newer layout_version).
   final String? refusal;
+
+  /// A v1 GitHub data-sync manifest is not a folder manifest. Preserve
+  /// it and the server IDs when the user explicitly adopts this clone.
+  final String? syncManifest;
+  final String? interruptedArchive;
 
   bool get isEmpty => manifest == null && entryCount == 0;
 }
@@ -144,15 +152,81 @@ Future<PickRefused?> refusalForPicked(FolderFs picked,
 Future<ConnectPick> inspectConnectPick(FolderFs picked) async {
   FolderManifest? manifest;
   String? refusal;
-  try {
-    manifest = await readFolderManifest(picked);
-  } on FolderLayoutException catch (e) {
-    refusal = e.message;
+  String? syncManifest;
+  String? interruptedArchive;
+  final raw = await readTextOrNull(picked, kManifestPath);
+  if (raw == null) {
+    final progress = await readTextOrNull(picked, kImportProgressPath);
+    if (progress != null) {
+      interruptedArchive = jsonString(decodeJsonObject(progress)?['archive']);
+      if (interruptedArchive == null) {
+        refusal = 'Folder not connected: Shared.LocalFolder/connect — '
+            'this folder has an unreadable import marker.';
+      }
+    }
+  } else {
+    try {
+      manifest = decodeFolderManifest(raw);
+    } on FolderLayoutException catch (e) {
+      final data = decodeJsonObject(raw);
+      if (data != null &&
+          !data.containsKey('format') &&
+          data['schema_version'] == kGithubSyncSchemaVersion &&
+          data['creator_username'] is String &&
+          data['exported_at'] is String &&
+          data['files'] is List &&
+          (data['files'] as List).every((f) => f is String)) {
+        syncManifest = raw;
+      } else {
+        refusal = e.message;
+      }
+    }
   }
   final entries = await listOrEmpty(picked, '');
   return ConnectPick(
       folder: picked,
       manifest: manifest,
       entryCount: entries.length,
+      syncManifest: syncManifest,
+      interruptedArchive: interruptedArchive,
       refusal: refusal);
+}
+
+/// Only a fresh pick reaches this step. The normal full scan immediately
+/// after connect raises all counters and resolves duplicate identities
+/// using the same rules as any other folder.
+Future<String> initializeConnectPick(
+  ConnectPick pick, {
+  required String appVersion,
+  required DateTime now,
+}) async {
+  final fs = pick.folder;
+  final previous = pick.syncManifest;
+  if (pick.interruptedArchive != null ||
+      await fs.stat(kImportProgressPath) != null ||
+      await readTextOrNull(fs, kManifestPath) != previous ||
+      (await fs.list('')).length != pick.entryCount) {
+    throw StateError('Folder not connected: Shared.LocalFolder/connect — '
+        'the folder changed or an import was interrupted. Choose it again.');
+  }
+  final folderId = newUuidV4();
+  if (previous != null) {
+    final manifest = FolderManifest.create(
+        folderId: folderId, appVersion: appVersion, now: now);
+    await fs.writeText(
+        kManifestPath,
+        encodeFolderJson({
+          ...manifest.toJson(),
+          'github_sync_manifest': stripSecrets(decodeJsonObject(previous)),
+        }));
+  } else {
+    for (final file in initialFolderFiles(
+        folderId: folderId, appVersion: appVersion, now: now)) {
+      if (file.path == kReadmePath && await fs.stat(kReadmePath) != null) {
+        continue;
+      }
+      await fs.writeText(file.path, file.text);
+    }
+  }
+  return folderId;
 }

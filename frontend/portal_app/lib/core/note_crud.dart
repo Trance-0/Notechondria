@@ -7,9 +7,20 @@ extension _AppShellNoteCrudX on _AppShellState {
     String? title,
     String? description,
     String? clientDraftId,
+    Map<String, dynamic>? editorPayload,
+    bool post = false,
+    bool publish = false,
   }) async {
-    final token = _token;
-    final mode = _settings?['editor_mode']?.toString() ??
+    final localCourse = (editorPayload?['course_id'] as int? ?? 0) < 0;
+    final token = _offline || localCourse ? null : _token;
+    final metadata = editorPayload?['metadata_json']?.toString() ??
+        jsonEncode({
+          'section': '',
+          'autosave': false,
+          if (post) 'format': 'post',
+        });
+    final mode = editorPayload?['editor_mode']?.toString() ??
+        _settings?['editor_mode']?.toString() ??
         _profile?['editor_mode']?.toString() ??
         'P';
     final initialMarkdown =
@@ -21,7 +32,9 @@ extension _AppShellNoteCrudX on _AppShellState {
         description: description ?? '',
         editorMode: mode,
         clientDraftId: clientDraftId,
+        metadataJson: metadata,
       );
+      draft['custom_meta'] = editorPayload?['custom_meta'] ?? '';
       _localDrafts = [draft, ..._localDrafts];
       _localStats = {
         ..._localStats,
@@ -31,7 +44,6 @@ extension _AppShellNoteCrudX on _AppShellState {
       await persistLocalDrafts();
       await persistLocalStats();
       _selectedNote = draft;
-      _selectedIndex = 1;
       refreshState();
       return draft;
     }
@@ -40,18 +52,22 @@ extension _AppShellNoteCrudX on _AppShellState {
       'description': description ?? _excerptFromMarkdown(initialMarkdown),
       'content': initialMarkdown,
       'editor_mode': mode,
-      'course_id': null,
+      'course_id': editorPayload?['course_id'],
+      if (editorPayload?['custom_meta'] != null)
+        'custom_meta': editorPayload!['custom_meta'],
+      if (editorPayload?['blocks'] != null) 'blocks': editorPayload!['blocks'],
       'client_draft_id': clientDraftId,
-      'metadata_json': jsonEncode({'section': '', 'autosave': false}),
+      'metadata_json': metadata,
+      'is_public': post && publish && !inFolderMode,
     };
     try {
       final created = await widget.client.createNote(token, payload);
-      await _loadLearnerNotes(reset: true, query: _learnerSearchQuery);
+      if (mounted && token == _token) _updateFeeds(created);
       _selectedNote = created;
-      _selectedIndex = 1;
       refreshState();
       return created;
     } catch (error) {
+      if (token == kLocalFolderToken || _token != token) rethrow;
       final draft = storeLocalDraft(
         buildOfflineFallbackDraft(payload: payload),
         incrementCreated: true,
@@ -60,7 +76,6 @@ extension _AppShellNoteCrudX on _AppShellState {
       await persistLocalStats();
       final cause = error.toString().replaceFirst('Exception: ', '');
       _selectedNote = draft;
-      _selectedIndex = 1;
       refreshState();
       log(
         level: DebugLogLevel.warning,
@@ -70,7 +85,7 @@ extension _AppShellNoteCrudX on _AppShellState {
       );
       showMessage(
         'Note saved locally: Portal.Sync.Notes/create \u2014 '
-        'backend unavailable ($cause); kept as draft for next sync.',
+        '$cause. Your draft remains private on this device.',
       );
       return draft;
     }
@@ -110,6 +125,8 @@ extension _AppShellNoteCrudX on _AppShellState {
             existing['metadata_json']?.toString() ??
             '{}',
       );
+      updated['custom_meta'] =
+          payload['custom_meta'] ?? existing['custom_meta'] ?? '';
       _localDrafts = _localDrafts
           .map((item) => item['id'] == noteId ? updated : item)
           .toList(growable: false);
@@ -119,20 +136,17 @@ extension _AppShellNoteCrudX on _AppShellState {
       return updated;
     }
     final token = _token;
-    if (token == null || token.isEmpty) {
-      throw Exception(
-        'Note not saved: '
-        'Portal.Sync.Notes/save \u2014 '
-        'no cloud session; sign in first.',
-      );
-    }
     try {
+      if (token == null || token.isEmpty || _offline) {
+        throw StateError('Your editing session is offline.');
+      }
       final updated = await widget.client.updateNote(token, noteId, payload);
-      await _loadLearnerNotes(reset: true, query: _learnerSearchQuery);
+      if (mounted && token == _token) _updateFeeds(updated);
       _selectedNote = updated;
       refreshState();
       return updated;
     } catch (error) {
+      if (token == kLocalFolderToken || _token != token) rethrow;
       final sourceNote = _selectedNote?['id'] == noteId
           ? Map<String, dynamic>.from(_selectedNote!)
           : null;
@@ -154,7 +168,7 @@ extension _AppShellNoteCrudX on _AppShellState {
       );
       showMessage(
         'Note saved locally: Portal.Sync.Notes/save \u2014 '
-        'backend unavailable ($message); changes kept as a local draft.',
+        '$message. Changes kept as a local draft.',
       );
       return fallbackDraft;
     }
@@ -189,7 +203,7 @@ extension _AppShellNoteCrudX on _AppShellState {
     }
     final restored =
         await widget.client.restoreNoteVersion(token, noteId, versionId);
-    await _loadLearnerNotes(reset: true, query: _learnerSearchQuery);
+    if (mounted && token == _token) _updateFeeds(restored);
     _selectedNote = restored;
     refreshState();
     return restored;
@@ -200,7 +214,9 @@ extension _AppShellNoteCrudX on _AppShellState {
       final file = await openFile(
         acceptedTypeGroups: [
           const XTypeGroup(
-              label: 'Markdown', extensions: ['md', 'markdown', 'txt']),
+              label: 'Markdown',
+              uniformTypeIdentifiers: ['public.data'],
+              extensions: ['md', 'mdx', 'markdown', 'txt']),
         ],
       );
       if (file == null) {
@@ -212,7 +228,8 @@ extension _AppShellNoteCrudX on _AppShellState {
         title: _extractTitleFromMarkdown(contents),
         description: '',
       );
-      showMessage("Imported '${created['title']}'.");
+      showMessage(
+          "Imported '${created['title']}': Portal.UI/import — Markdown file read.");
     } catch (error) {
       showMessage(error.toString().replaceFirst('Exception: ', ''));
     }
@@ -223,20 +240,15 @@ extension _AppShellNoteCrudX on _AppShellState {
       final detail = note['content'] != null
           ? note
           : await _fetchNoteDetail(note['id'] as int);
-      final location = await getSaveLocation(
-        suggestedName: '${detail['title'] ?? 'note'}.md',
-        acceptedTypeGroups: [
-          const XTypeGroup(label: 'Markdown', extensions: ['md']),
-        ],
-      );
-      if (location == null) {
-        return;
-      }
       final bytes = Uint8List.fromList(utf8
           .encode(detail['content']?.toString() ?? _noteToMarkdown(detail)));
-      final file = XFile.fromData(bytes,
-          name: '${detail['title'] ?? 'note'}.md', mimeType: 'text/markdown');
-      await file.saveTo(location.path);
+      if (!await saveKnowledgeFile(
+          bytes,
+          "${detail['title'] ?? 'note'}.md",
+          'text/markdown',
+          const XTypeGroup(label: 'Markdown', extensions: ['md']))) {
+        return;
+      }
       showMessage("Exported '${detail['title'] ?? 'note'}'.");
     } catch (error) {
       showMessage(error.toString().replaceFirst('Exception: ', ''));

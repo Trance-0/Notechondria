@@ -6,143 +6,79 @@ part of notechondria_frontend;
 /// as an extension so `modules/note_editor.dart` stays closer to the
 /// AGENTS.md §1.5 1000-line ceiling.
 extension _NoteEditorAttachmentsX on _NoteEditorDialogState {
-  Future<void> _pickAndUploadAttachment() async {
-    final noteId = _note['id'] as int?;
-    if (noteId == null) return;
-
-    final xfile = await openFile(acceptedTypeGroups: const [
-      XTypeGroup(label: 'All files'),
-    ]);
-    if (xfile == null) return;
-    final bytes = await xfile.readAsBytes();
+  Future<void> _addAttachment() async {
+    final file = await openFile();
+    if (file == null || !mounted) return;
+    final bytes = await file.readAsBytes();
+    if (!mounted) return;
     if (bytes.length > LocalAttachmentStore.maxBytesPerAttachment) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              'Attachment not added: '
-              'Editor.UI/editor.attachment \u2014 '
-              'file exceeds '
-              '${LocalAttachmentStore.maxBytesPerAttachment ~/ (1024 * 1024)} '
-              'MB per-attachment limit.',
-            ),
-          ),
-        );
-      }
-      return;
+      throw Exception(
+        'The file exceeds the ${LocalAttachmentStore.maxBytesPerAttachment ~/ (1024 * 1024)} MB per-attachment limit.',
+      );
     }
-
-    final filename = xfile.name;
-    final contentType = _guessContentType(xfile.name, bytes);
-    final isImage = contentType.startsWith('image/');
-    final isLocalNote = noteId < 0;
-    final uploadFn = widget.onUploadAttachment;
-
-    // Cloud-ready path: we have a saved cloud note id AND an upload
-    // callback AND the host actually has a session. If the host rejects
-    // mid-upload (no token, network failure), fall through to the
-    // offline-queue path so the user never loses the file.
-    if (!isLocalNote && uploadFn != null) {
+    final contentType = _guessContentType(file.name, bytes);
+    final upload = widget.onUploadAttachment;
+    final noteId = _note['id'] as int;
+    String? url;
+    var name = file.name;
+    if (noteId > 0 && upload != null) {
       try {
-        final attachment = await uploadFn(noteId, xfile);
-        final url = attachment['url']?.toString() ?? '';
-        final serverName =
-            attachment['original_filename']?.toString() ?? filename;
-        final embed = isImage ? '![$serverName]($url)' : '[$serverName]($url)';
-        _bodyController.text = '${_bodyController.text}\n\n$embed';
-        _handleChanged();
+        final uploaded = await upload(noteId, file);
+        url = uploaded['url']?.toString();
+        name = uploaded['original_filename']?.toString() ?? file.name;
+      } catch (error) {
         widget.onLogEvent(
-          source: 'Editor.UI/editor.attachment',
-          message: 'Attachment uploaded: Editor.UI/editor.attachment \u2014 '
-              '"$serverName" attached to the open note.',
-          level: DebugLogLevel.info,
+          source: 'Editor.Sync.Notes/attachment.upload',
+          message:
+              'Attachment upload deferred: Editor.Sync.Notes/attachment.upload — ${describeRequestFailure(error)}.',
+          level: DebugLogLevel.warning,
         );
-        return;
-      } catch (_) {
-        // Fall through to the local-store offline-queue path below.
       }
     }
-
-    // Offline / local-draft / upload-failed path: save the bytes to
-    // LocalAttachmentStore under a note-uuid-scoped key, embed a
-    // compact `local://<uuid>/<filename>` URL into the markdown body,
-    // and record a pointer in `metadata_json['queued_attachments']`
-    // so the next sync pass can promote it to a real upload. Unlike
-    // the 0.1.37 path this never puts base64 into the note body.
-    final storeNoteUuid = _resolveStoreNoteUuid();
-    try {
+    if (!mounted) return;
+    if (url == null || url.isEmpty) {
       final store = await LocalAttachmentStore.open();
+      final key = _resolveStoreNoteUuid();
+      final existing = await store.listForNote(key);
       final record = await store.put(
-        noteUuid: storeNoteUuid,
-        filename: filename,
+        noteUuid: key,
+        filename: uniqueFileName(sanitizeFileName(file.name),
+            {for (final entry in existing) entry.filename}),
         contentType: contentType,
         bytes: bytes,
       );
-      final embed = isImage
-          ? '![${record.filename}](${record.localUrl})'
-          : '[${record.filename}](${record.localUrl})';
-      _bodyController.text = '${_bodyController.text}\n\n$embed';
-      _handleChanged();
-
-      final metadata =
-          _decodeNoteMetadata(_note['metadata_json']?.toString() ?? '{}');
-      final queued = List<Map<String, dynamic>>.from(
-        (metadata['queued_attachments'] as List?) ?? const [],
+      if (!mounted) return;
+      name = record.filename;
+      url = record.localUrl;
+      _metadata['queued_attachments'] = [
+        ..._readQueuedAttachmentEntries(),
+        {
+          'filename': record.filename,
+          'content_type': record.contentType,
+          'size_bytes': record.sizeBytes,
+          'local_url': url,
+          'note_uuid': record.noteUuid,
+          'queued_at': record.createdAt.toIso8601String(),
+        },
+      ];
+      showCopyableSnackBar(
+        context,
+        'Attachment kept locally: Editor.Sync.Notes/attachment.queue — $name will upload on the next sync.',
       );
-      queued.add({
-        'filename': record.filename,
-        'content_type': record.contentType,
-        'size_bytes': record.sizeBytes,
-        'local_url': record.localUrl,
-        'note_uuid': record.noteUuid,
-        'queued_at': record.createdAt.toIso8601String(),
-      });
-      metadata['queued_attachments'] = queued;
-      _note = {
-        ..._note,
-        'metadata_json': jsonEncode(metadata),
-      };
-      _handleChanged();
-
-      widget.onLogEvent(
-        source: 'Editor.Sync.Notes/attachment.queue',
-        message: 'Attachment queued for sync: '
-            'Editor.Sync.Notes/attachment.queue \u2014 '
-            '"${record.filename}" stored at ${record.localUrl} '
-            '(${record.sizeBytes} bytes); will upload on next sync.',
-        level: DebugLogLevel.info,
-      );
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              'Attachment saved locally: '
-              'Editor.Sync.Notes/attachment.queue \u2014 '
-              '"${record.filename}" kept offline under ${record.localUrl}; '
-              'it will upload on the next sync.',
-            ),
-          ),
-        );
-      }
-    } catch (error) {
-      final cause = error.toString().replaceFirst('Exception: ', '');
-      widget.onLogEvent(
-        source: 'Editor.Sync.Notes/attachment.queue',
-        message: 'Attachment not saved locally: '
-            'Editor.Sync.Notes/attachment.queue \u2014 $cause.',
-        level: DebugLogLevel.error,
-      );
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              'Attachment not saved: '
-              'Editor.Sync.Notes/attachment.queue \u2014 $cause.',
-            ),
-          ),
-        );
-      }
     }
+    _commitEditingLiveParagraph();
+    final prefix = contentType.startsWith('image/') ? '!' : '';
+    final label = name.replaceAll(']', r'\]').replaceAll('\n', ' ');
+    final embed = '$prefix[$label]($url)';
+    final current = _bodyController.text;
+    final selection = _bodyController.selection;
+    final offset = selection.isValid ? selection.end : current.length;
+    final next = current.replaceRange(offset, offset, '\n\n$embed');
+    _bodyController.value = TextEditingValue(
+      text: next,
+      selection: TextSelection.collapsed(offset: offset + 2 + embed.length),
+    );
+    _handleChanged();
   }
 
   /// Store-key rules:
@@ -192,7 +128,7 @@ extension _NoteEditorAttachmentsX on _NoteEditorDialogState {
                 Padding(
                   padding: const EdgeInsets.fromLTRB(20, 16, 20, 4),
                   child: Text(
-                    'Attachments',
+                    AppLocalizations.of(ctx).storageAttachments,
                     style: Theme.of(ctx).textTheme.titleMedium?.copyWith(
                           fontWeight: FontWeight.w700,
                         ),
@@ -258,9 +194,7 @@ extension _NoteEditorAttachmentsX on _NoteEditorDialogState {
   /// draft's metadata. Returns an empty list when the note has
   /// never been pickered or when migration stripped the queue.
   List<Map<String, dynamic>> _readQueuedAttachmentEntries() {
-    final metadata =
-        _decodeNoteMetadata(_note['metadata_json']?.toString() ?? '{}');
-    final raw = metadata['queued_attachments'];
+    final raw = _metadata['queued_attachments'];
     if (raw is! List) return const [];
     return raw
         .whereType<Map>()
@@ -275,7 +209,9 @@ extension _NoteEditorAttachmentsX on _NoteEditorDialogState {
   /// note body. Used by the attachments sheet to surface
   /// already-uploaded CDN attachments.
   List<String> _extractCloudAttachmentUrls(String body) {
-    final re = RegExp(r'(?:!\[[^\]]*\]|\[[^\]]*\])\((https?://[^)\s]+)\)');
+    final re = RegExp(
+      r'(?:!\[[^\]]*\]|\[[^\]]*\])\(((?:https?://|nc-folder:)[^)\s]+)\)',
+    );
     final seen = <String>{};
     final out = <String>[];
     for (final match in re.allMatches(body)) {
@@ -296,44 +232,30 @@ extension _NoteEditorAttachmentsX on _NoteEditorDialogState {
     }
   }
 
-  /// Removes a local queued-attachment entry from the store, from
-  /// the draft's metadata, and strips its `local://` URL from the
-  /// note body. Silently no-ops when the store key doesn't exist.
+  /// First save the change, then release the blob. Preserve text sharing
+  /// a line with the attachment and orphaned links outside Markdown.
   Future<void> _deleteLocalAttachment(Map<String, dynamic> entry) async {
-    final localUrl = entry['local_url']?.toString() ?? '';
-    final filename = entry['filename']?.toString() ?? 'attachment';
-    if (localUrl.isEmpty) return;
+    final url = entry['local_url']?.toString() ?? '';
+    if (url.isEmpty) return;
+    final link = RegExp(r'!?\[[^\]]*\]\(' + RegExp.escape(url) + r'\)');
+    _bodyController.text = _bodyController.text.replaceAll(link, '');
+    _metadata['queued_attachments'] = _readQueuedAttachmentEntries()
+        .where((item) => item['local_url'] != url)
+        .toList();
+    _handleChanged();
+    await _save(reason: 'remove_attachment');
+    if (_dirty || _bodyController.text.contains(url)) return;
     try {
       final store = await LocalAttachmentStore.open();
-      await store.delete(localUrl: localUrl);
-    } catch (_) {
-      // Silent: user cleanup of a missing blob still succeeds
-      // because the metadata strip below removes the queue entry.
+      await store.delete(localUrl: url);
+    } catch (error) {
+      widget.onLogEvent(
+        source: 'Editor.UI/editor.attachment.delete',
+        message:
+            'Local attachment retained: Editor.UI/editor.attachment.delete — ${describeRequestFailure(error)}.',
+        level: DebugLogLevel.warning,
+      );
     }
-    final metadata =
-        _decodeNoteMetadata(_note['metadata_json']?.toString() ?? '{}');
-    final queued = List<Map<String, dynamic>>.from(
-      (metadata['queued_attachments'] as List?) ?? const [],
-    );
-    queued.removeWhere((e) => e['local_url']?.toString() == localUrl);
-    metadata['queued_attachments'] = queued;
-    _note = {
-      ..._note,
-      'metadata_json': jsonEncode(metadata),
-    };
-    // Remove any markdown line that references this localUrl so the
-    // body doesn't render a broken-attachment pill afterwards.
-    final lines = _bodyController.text.split('\n');
-    _bodyController.text =
-        lines.where((line) => !line.contains(localUrl)).join('\n');
-    _handleChanged();
-    widget.onLogEvent(
-      source: 'Editor.UI/editor.attachment.delete',
-      message: 'Attachment deleted locally: '
-          'Editor.UI/editor.attachment.delete \u2014 '
-          '"$filename" removed from note body and local store.',
-      level: DebugLogLevel.info,
-    );
   }
 
   /// Best-effort content-type guess from filename extension, falling back

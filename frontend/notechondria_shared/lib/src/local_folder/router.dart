@@ -104,18 +104,6 @@ class LocalHttpError implements Exception {
   String toString() => detail;
 }
 
-/// The answer of a class (b) calendar download (F42). [tooLarge] is set,
-/// and [body] empty, when the answer passed the size bound.
-class LocalFetchAnswer {
-  const LocalFetchAnswer(this.status, this.body, {this.tooLarge = false});
-  final int status;
-  final String body;
-  final bool tooLarge;
-}
-
-/// The largest calendar answer a feed caches (`planner/feeds/<id>.ics`).
-const int kCalendarFetchMaxBytes = 5 * 1024 * 1024;
-
 /// What a handler may use. The transport implements it per request.
 abstract class LocalHandlerContext {
   LocalRequest get request;
@@ -148,6 +136,15 @@ abstract class LocalHandlerContext {
   void updateIndex(Map<String, IndexedFile?> changes,
       {Iterable<String> verified = const []});
 
+  /// Reads that traverse the whole folder yield between batches and
+  /// resume with a fresh journal check under the same request deadline.
+  bool get pageFull;
+  Never nextReadPage();
+
+  /// Only scores live across search pages. Replaced index entries force
+  /// re-scoring and bodies never enter persistent storage.
+  Map<(IndexedFile, IndexedFile?), double?> get searchScores;
+
   /// Per note UUID, the body `lastModified` this tab last served (3.8).
   Map<String, int> get servedLastModified;
 
@@ -174,15 +171,6 @@ abstract class LocalHandlerContext {
 
   /// The status card's busy line (6.2 R4), or null when done.
   void setBusy(String? line);
-
-  /// F42, the only network call a handler may make: a GET of the
-  /// user-given calendar [url] through the transport's plain third-party
-  /// client, with an `Accept` header only (no `Authorization`, no
-  /// cookies), bounded by [timeout] and [kCalendarFetchMaxBytes]. Throws a
-  /// `TimeoutException`, or the client's exception when the browser got no
-  /// readable answer (F43). Callers never pass a Notechondria server URL
-  /// and never call it inside a folder lock hold.
-  Future<LocalFetchAnswer> fetchCalendarUrl(Uri url, {required Duration timeout});
 
   void log(LocalFolderLogLevel level, String message);
 }
@@ -247,7 +235,8 @@ Map<String, String>? _matchPattern(List<String> pattern, List<String> path) {
     final s = path[i];
     if (p.startsWith('{') && p.endsWith('}')) {
       final name = p.substring(1, p.length - 1);
-      final ok = name == 'uuid' ? _uuidSegment.hasMatch(s) : _intSegment.hasMatch(s);
+      final ok =
+          name == 'uuid' ? _uuidSegment.hasMatch(s) : _intSegment.hasMatch(s);
       if (!ok) return null;
       params[name] = name == 'uuid' ? s.toLowerCase() : s;
     } else if (p != s) {
@@ -278,16 +267,24 @@ _Fallback _later(String pattern, String feature, {Set<String>? methods}) =>
 /// contains "—" and no session-rejection sentinel or deep-link marker.
 final List<_Fallback> _fallbacks = [
   _serverOnly({'POST'}, 'auth/login', LocalFolderMessages.emailSignIn),
-  _serverOnly({'POST'}, 'auth/casdoor/exchange', LocalFolderMessages.casdoorSignIn),
-  _serverOnly({'POST'}, 'auth/casdoor/bind', LocalFolderMessages.accountLinking),
-  _serverOnly({'POST'}, 'auth/casdoor/link/bind', LocalFolderMessages.accountLinking),
-  _serverOnly({'POST'}, 'auth/casdoor/link/create', LocalFolderMessages.accountLinking),
-  _serverOnly({'DELETE'}, 'auth/casdoor/unlink', LocalFolderMessages.accountLinking),
-  _serverOnly({'POST'}, 'auth/rotate-api-key', LocalFolderMessages.mcpUnavailable),
-  _serverOnly(null, 'courses/{id}/subscribe', LocalFolderMessages.courseNotSubscribed),
+  _serverOnly(
+      {'POST'}, 'auth/casdoor/exchange', LocalFolderMessages.casdoorSignIn),
+  _serverOnly(
+      {'POST'}, 'auth/casdoor/bind', LocalFolderMessages.accountLinking),
+  _serverOnly(
+      {'POST'}, 'auth/casdoor/link/bind', LocalFolderMessages.accountLinking),
+  _serverOnly(
+      {'POST'}, 'auth/casdoor/link/create', LocalFolderMessages.accountLinking),
+  _serverOnly(
+      {'DELETE'}, 'auth/casdoor/unlink', LocalFolderMessages.accountLinking),
+  _serverOnly(
+      {'POST'}, 'auth/rotate-api-key', LocalFolderMessages.mcpUnavailable),
+  _serverOnly(
+      null, 'courses/{id}/subscribe', LocalFolderMessages.courseNotSubscribed),
   _serverOnly(null, 'courses/{id}/subscribe-private',
       LocalFolderMessages.courseNotSubscribed),
-  _serverOnly(null, 'courses/{id}/transfer', LocalFolderMessages.courseNotTransferred),
+  _serverOnly(
+      null, 'courses/{id}/transfer', LocalFolderMessages.courseNotTransferred),
   // T7(f): F18 answers 501; the app gates its callback with cloudOnly(...).
   _serverOnly(null, 'admin/template-courses/restore',
       LocalFolderMessages.templateCoursesNotRestored),
@@ -304,7 +301,8 @@ final List<_Fallback> _fallbacks = [
 /// The `(method, path)` table. A path without `/api/v1/` answers 404; an
 /// `/api/v1/` path without a handler answers 501 (2.8 rule 2).
 class LocalBackendRouter {
-  LocalBackendRouter(List<LocalRoute> routes) : _routes = List.unmodifiable(routes);
+  LocalBackendRouter(List<LocalRoute> routes)
+      : _routes = List.unmodifiable(routes);
 
   final List<LocalRoute> _routes;
 
@@ -325,10 +323,11 @@ class LocalBackendRouter {
     for (final f in _fallbacks) {
       if (f.methods != null && !f.methods!.contains(upper)) continue;
       if (_matchPattern(f.pattern, segments) != null) {
-        return LocalRouteMatch.fallback(501, scrubRouteDetail(f.detail(upper, path)));
+        return LocalRouteMatch.fallback(
+            501, scrubRouteDetail(f.detail(upper, path)));
       }
     }
-    return LocalRouteMatch.fallback(
-        501, scrubRouteDetail(LocalFolderMessages.routeUnsupported(upper, path)));
+    return LocalRouteMatch.fallback(501,
+        scrubRouteDetail(LocalFolderMessages.routeUnsupported(upper, path)));
   }
 }

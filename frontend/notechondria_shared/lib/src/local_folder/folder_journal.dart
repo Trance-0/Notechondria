@@ -34,8 +34,8 @@ class FolderJournalTooNew implements Exception {
   final Set<String> touchedPaths;
 
   @override
-  String toString() =>
-      LocalFolderMessages.journalTooNewCause(schemaVersion, kFolderSchemaVersion);
+  String toString() => LocalFolderMessages.journalTooNewCause(
+      schemaVersion, kFolderSchemaVersion);
 }
 
 Set<String> _namedPaths(Map<String, Object?> json) => {
@@ -89,6 +89,7 @@ class FolderJournal {
     JournalOpIds? opIds,
     DateTime Function()? now,
     this.log = discardLocalFolderLog,
+    this.onApplied,
   })  : _opIds = opIds ?? JournalOpIds(),
         _now = now ?? DateTime.now;
 
@@ -97,6 +98,10 @@ class FolderJournal {
   final JournalOpIds _opIds;
   final DateTime Function() _now;
   final LocalFolderLogSink log;
+
+  /// Also called after partial failures. Replayed and partial records
+  /// have no normal handler to update the index.
+  final void Function(JournalRecord record, bool invalidate)? onApplied;
 
   JournalRecord newRecord(List<JournalWrite> writes,
           [List<JournalRemoval> removals = const []]) =>
@@ -112,7 +117,13 @@ class FolderJournal {
   /// rewrites, under the same exclusive hold).
   Future<void> commit(JournalRecord record) async {
     await fs.writeText(record.path, encodeFolderJson(record.toJson()));
-    await _apply(record, replay: false);
+    var complete = false;
+    try {
+      await _apply(record, replay: false);
+      complete = true;
+    } finally {
+      onApplied?.call(record, !complete);
+    }
   }
 
   /// Op ids of the records in `.notechondria/journal/`, in op-id order.
@@ -180,7 +191,11 @@ class FolderJournal {
         continue;
       }
       if (record == null) continue;
-      snapshots += await _apply(record, replay: true);
+      try {
+        snapshots += await _apply(record, replay: true);
+      } finally {
+        onApplied?.call(record, true);
+      }
       replayed.add(opId);
     }
     return RollForwardResult(replayed: replayed, snapshots: snapshots);
@@ -204,8 +219,8 @@ class FolderJournal {
       var text = w.text;
       if (replay) {
         if (w.expect != null && isNoteBodyPath(w.path)) {
-          snapshots += await _keepExternalEdit(
-              record, w.path, w.expect!, w.text, floor);
+          snapshots +=
+              await _keepExternalEdit(record, w.path, w.expect!, w.text, floor);
         }
         text = await _replayText(record, w.path, text, prunedBodies);
         final current = await readTextOrNull(fs, w.path);
@@ -262,8 +277,8 @@ class FolderJournal {
           // A record never journals an invalid manifest; nothing to raise.
         }
       } else if (_isHistoryIndex(w.path)) {
-        for (final v in decodeHistoryIndex(w.text)?.versions ??
-            const <HistoryEntry>[]) {
+        for (final v
+            in decodeHistoryIndex(w.text)?.versions ?? const <HistoryEntry>[]) {
           see('version', v.id);
         }
       }
@@ -275,8 +290,11 @@ class FolderJournal {
   /// matches neither `expect` nor the journaled text was edited after the
   /// crash; its text is saved as one `external_edit` snapshot, with a
   /// version id above [floor].
-  Future<int> _keepExternalEdit(JournalRecord record, String path,
-      JournalExpect expect, String? journaledText,
+  Future<int> _keepExternalEdit(
+      JournalRecord record,
+      String path,
+      JournalExpect expect,
+      String? journaledText,
       Map<String, int> floor) async {
     final stat = await fs.stat(path);
     if (stat == null || stat.sameAs(expect.size, expect.lastModified)) {
@@ -301,10 +319,9 @@ class FolderJournal {
 
   Future<String> _noteUuidFor(
       String path, String current, String? journaledText) async {
-    final fromText = (journaledText == null
-            ? null
-            : frontmatterUuidOf(journaledText)) ??
-        frontmatterUuidOf(current);
+    final fromText =
+        (journaledText == null ? null : frontmatterUuidOf(journaledText)) ??
+            frontmatterUuidOf(current);
     if (fromText != null) return fromText;
     final sidecar = await readTextOrNull(fs, sidecarPathForBody(path));
     final fromSidecar = sidecar == null ? null : decodeSidecar(sidecar)?.uuid;
@@ -358,8 +375,8 @@ Future<RollForwardResult> rollForwardUnderLock({
   required FolderJournal journal,
   Duration? timeLeft,
 }) {
-  return locks.run(lockName, FolderLockMode.exclusive,
-      () => rollForwardHeld(journal),
+  return locks.run(
+      lockName, FolderLockMode.exclusive, () => rollForwardHeld(journal),
       timeLeft: timeLeft);
 }
 
@@ -401,8 +418,8 @@ Future<T> readWithJournalCheck<T>({
   required Future<T> Function(Set<String> skipPaths) read,
   Duration? Function()? timeLeft,
 }) async {
-  final first = await locks.run<(bool, T?)>(lockName, FolderLockMode.shared,
-      () async {
+  final first =
+      await locks.run<(bool, T?)>(lockName, FolderLockMode.shared, () async {
     if ((await journal.listPending()).isNotEmpty) return (true, null);
     return (false, await read(const <String>{}));
   }, timeLeft: timeLeft?.call());

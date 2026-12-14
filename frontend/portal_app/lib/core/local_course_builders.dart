@@ -22,7 +22,6 @@ extension _AppShellLocalCourseBuildersX on _AppShellState {
       'cover_image_url': '',
       'is_subscribed': false,
       'subscriber_count': 0,
-      'last_opened_at': nowIso,
       'date_created': createdAt ?? nowIso,
       'last_edit': nowIso,
       'is_local_course': true,
@@ -37,7 +36,7 @@ extension _AppShellLocalCourseBuildersX on _AppShellState {
     };
   }
 
-  Future<Map<String, dynamic>> _createLocalCourse(
+  Future<Map<String, dynamic>> _createCourse(
     String title,
     String description, {
     int? colorHue,
@@ -50,6 +49,14 @@ extension _AppShellLocalCourseBuildersX on _AppShellState {
     if (coverImageUrl != null && coverImageUrl.trim().isNotEmpty) {
       course['cover_image_url'] = coverImageUrl.trim();
     }
+    // Create directly in the selected library. A newly created cloud
+    // course is immediately available to the shared repository binder.
+    final token = _token;
+    if (!_offline && token != null && token.isNotEmpty) {
+      final created = await _createRemoteCourse(token, course);
+      await _persistLocalCache();
+      return created;
+    }
     _localCourses = [course, ..._localCourses];
     _localStats = {
       ..._localStats,
@@ -58,17 +65,6 @@ extension _AppShellLocalCourseBuildersX on _AppShellState {
     };
     await persistLocalCourses();
     await persistLocalStats();
-    _selectedCourse = course;
-    _selectedIndex = 2;
-    _courseNotes = _localNotesForCourse(course);
-    refreshState();
-    log(
-      level: DebugLogLevel.info,
-      source: 'Portal.Sync.Courses/create_local',
-      message: "Local course created: "
-          "Portal.Sync.Courses/create_local \u2014 "
-          "'${course['title']}' queued for sync on next sign-in.",
-    );
     return course;
   }
 
@@ -97,6 +93,26 @@ extension _AppShellLocalCourseBuildersX on _AppShellState {
     };
   }
 
+  Future<Map<String, dynamic>> _createRemoteCourse(
+      String token, Map<String, dynamic> course) async {
+    final created = await widget.client.createCourse(token, {
+      'title': course['title'],
+      'description': course['description'] ?? '',
+      'client_course_id': course['client_course_id'],
+      if (course['color_hue'] != null) 'color_hue': course['color_hue'],
+      if ((course['cover_image_url'] as String? ?? '').isNotEmpty)
+        'cover_image_url': course['cover_image_url'],
+    });
+    if (token != _token || !mounted) {
+      throw StateError('Session changed during course creation.');
+    }
+    _courses = [
+      decorateRemoteCourse(created),
+      ..._courses.where((item) => item['id'] != created['id']),
+    ];
+    return _courses.first;
+  }
+
   Future<Map<String, dynamic>> _syncLocalCourse(
       Map<String, dynamic> course) async {
     final token = _token;
@@ -107,11 +123,7 @@ extension _AppShellLocalCourseBuildersX on _AppShellState {
         'no cloud session; sign in first.',
       );
     }
-    final created = await widget.client.createCourse(token, {
-      'title': course['title'],
-      'description': course['description'] ?? '',
-      'client_course_id': course['client_course_id'],
-    });
+    final created = await _createRemoteCourse(token, course);
     final localId = (course['id'] as num?)?.toInt();
     final remoteId = (created['id'] as num?)?.toInt();
     if (localId != null && remoteId != null) {
@@ -126,10 +138,6 @@ extension _AppShellLocalCourseBuildersX on _AppShellState {
         .where((item) => item['id'] != course['id'])
         .toList(growable: false);
     await _moveCourseToLocalTrash(course, serverCourseId: remoteId);
-    _courses = [
-      decorateRemoteCourse(created),
-      ..._courses.where((item) => item['id'] != created['id']),
-    ];
     if (selectedCourseId != null && selectedCourseId == localId) {
       _selectedCourse = decorateRemoteCourse(created);
       _courseNotes = const [];
@@ -148,7 +156,7 @@ extension _AppShellLocalCourseBuildersX on _AppShellState {
       level: DebugLogLevel.info,
       source: 'Portal.Sync.Courses/push',
       message: "Local course synced: Portal.Sync.Courses/push \u2014 "
-          "'${course['title']}' created on server; local ID remapped; "
+          "'${course['title']}' saved in ${inFolderMode ? 'the folder' : 'the cloud'}; local ID remapped; "
           'local copy moved to client-side recycle bin.',
     );
     return created;
@@ -170,6 +178,7 @@ extension _AppShellLocalCourseBuildersX on _AppShellState {
         ? _extractTitleFromMarkdown(content)
         : title.trim();
     final body = _bodyWithoutTitle(content);
+    final metadata = _decodeNoteMetadata(metadataJson);
     return {
       'id': id ?? -DateTime.now().microsecondsSinceEpoch,
       'client_draft_id': clientDraftId ?? _LocalAppStore.newDraftId(),
@@ -178,6 +187,8 @@ extension _AppShellLocalCourseBuildersX on _AppShellState {
           description.isEmpty ? _excerptFromMarkdown(content) : description,
       'content': _composeMarkdown(effectiveTitle, body),
       'metadata_json': metadataJson,
+      if (metadata['format'] == 'post')
+        'format': 'post',
       'preview_lines': body
           .split('\n')
           .map((line) => line.trim())
@@ -186,7 +197,7 @@ extension _AppShellLocalCourseBuildersX on _AppShellState {
           .toList(),
       'editor_mode': editorMode,
       'is_public': false,
-      'course_id': null,
+      'course_id': metadata['course_id'],
       'date_created': createdAt ?? nowIso,
       'last_edit': nowIso,
       'is_local_draft': true,
@@ -223,6 +234,13 @@ extension _AppShellLocalCourseBuildersX on _AppShellState {
     }
     var metadata =
         _decodeNoteMetadata(draft['metadata_json']?.toString() ?? '{}');
+    final queue = metadata['queued_attachments'];
+    if (queue is List && queue.isNotEmpty) {
+      // The portal does not upload local:// media. Never discard its
+      // recoverable draft or publish broken links to a remote library.
+      throw StateError('Draft kept on this device: Portal.Sync.Notes/push — '
+          'Use an .nchron archive to transfer its attachments.');
+    }
     final assignedCourseId = (metadata['course_id'] as num?)?.toInt();
     if (assignedCourseId != null && assignedCourseId < 0) {
       Map<String, dynamic>? localCourse;
@@ -254,6 +272,8 @@ extension _AppShellLocalCourseBuildersX on _AppShellState {
                 ? _profile!['username'].toString().trim()
                 : _profile?['email']?.toString().trim() ?? '')
             .toLowerCase();
+    // A cloud copy cannot be remapped using folder-local integer IDs.
+    if (inFolderMode && pulledFromNoteId != null) return draft;
     if (pulledFromNoteId != null &&
         pulledFromNoteId > 0 &&
         pulledFromAccount.isNotEmpty &&
@@ -265,6 +285,7 @@ extension _AppShellLocalCourseBuildersX on _AppShellState {
         'editor_mode': _normalizeEditorMode(draft['editor_mode']),
         'course_id': metadata['course_id'],
         'metadata_json': jsonEncode(metadata),
+        if (draft['custom_meta'] != null) 'custom_meta': draft['custom_meta'],
         'is_public': false,
       });
       _localDrafts = _localDrafts
@@ -287,7 +308,7 @@ extension _AppShellLocalCourseBuildersX on _AppShellState {
       };
       await persistLocalDrafts();
       await persistLocalStats();
-      await _loadLearnerNotes(reset: true, query: _learnerSearchQuery);
+      _updateFeeds(updated);
       if (mounted) {
         refreshState();
       }
@@ -308,6 +329,7 @@ extension _AppShellLocalCourseBuildersX on _AppShellState {
       'course_id': metadata['course_id'],
       'metadata_json': jsonEncode(metadata),
       'client_draft_id': draft['client_draft_id'],
+      if (draft['custom_meta'] != null) 'custom_meta': draft['custom_meta'],
       'is_public': false,
     });
     _localDrafts = _localDrafts
@@ -326,8 +348,10 @@ extension _AppShellLocalCourseBuildersX on _AppShellState {
     };
     await persistLocalDrafts();
     await persistLocalStats();
-    await _loadLearnerNotes(reset: true, query: _learnerSearchQuery);
-    await _refreshFrontPageData();
+    if (mounted && token == _token) {
+      _updateFeeds(created);
+      await knowledgeLibrary.replaceNote(draft, created);
+    }
     if (mounted) {
       refreshState();
     }
@@ -335,7 +359,7 @@ extension _AppShellLocalCourseBuildersX on _AppShellState {
       level: DebugLogLevel.info,
       source: 'Portal.Sync.Notes/push',
       message: "Local draft synced: Portal.Sync.Notes/push \u2014 "
-          "'${draft['title']}' created on server; local draft moved to "
+          "'${draft['title']}' saved in ${inFolderMode ? 'the folder' : 'the cloud'}; local draft moved to "
           'client-side recycle bin.',
     );
     return created;

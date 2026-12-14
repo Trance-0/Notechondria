@@ -31,6 +31,8 @@ class _SettingsPage extends StatefulWidget {
     this.onRotateApiKey,
     this.onSaveMcpSkill,
     this.githubSyncCardBuilder,
+    this.courseSyncBuilder,
+    required this.canSync,
     this.onExportLocalData,
     this.onRestoreFromLocalImport,
     this.onImportAppleJournal,
@@ -118,12 +120,10 @@ class _SettingsPage extends StatefulWidget {
   /// signed out or the field has not been wired yet.
   final Future<ActionFeedback> Function(String skillMd)? onSaveMcpSkill;
 
-  /// Builder for the experimental GitHub-Sync card. Constructed in
-  /// the host `app_shell` so the network callbacks bind to the
-  /// authenticated client + token. Null when the user is signed out;
-  /// the API-settings page renders a passive disabled card in that
-  /// case.
+  /// Signed-in account backup, shown alongside the course tools.
   final Widget Function()? githubSyncCardBuilder;
+  final Widget Function()? courseSyncBuilder;
+  final bool canSync;
 
   /// Exports every persisted local bucket as a versioned `.nchron`
   /// zip package (v1, see `docs/export_format_v1.md`). Replaces the
@@ -234,6 +234,7 @@ class _SettingsPageState extends State<_SettingsPage> {
   bool _saving = false;
   String? _socialLinkError;
   bool _uploadingAvatar = false;
+  bool get _inFolder => widget.profile?['is_local_folder'] == true;
   bool get _isAuthenticated =>
       widget.profile != null && widget.settings != null;
 
@@ -601,76 +602,78 @@ class _SettingsPageState extends State<_SettingsPage> {
   }
 
   Future<void> _openRecycleBinDialog() async {
-    await showDialog<void>(
+    final l10n = AppLocalizations.of(context);
+    final note = await showDialog<Map<String, dynamic>>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Recycle bin'),
+      builder: (ctx) => AlertDialog(
+        scrollable: true,
+        title: Text(l10n.settingsRecycleBinTitle),
         content: SizedBox(
           width: 560,
           child: widget.deletedNotes.isEmpty
-              ? const Padding(
-                  padding: EdgeInsets.symmetric(vertical: 8),
-                  child: Text('Recycle bin is empty.'),
-                )
+              ? Text(l10n.settingsRecycleBinEmpty)
               : Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Align(
-                      alignment: Alignment.centerRight,
-                      child: TextButton(
-                        onPressed: () async {
-                          await widget.onEmptyDeletedNotes();
-                          if (context.mounted) {
-                            Navigator.of(context).pop();
-                          }
-                        },
-                        child: const Text('Empty recycle bin'),
+                    for (final note in widget.deletedNotes)
+                      ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: Text(
+                          note['title']?.toString() ?? l10n.noteUntitled,
+                        ),
+                        subtitle: Text(
+                          note['description']?.toString() ?? '',
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        trailing: IconButton(
+                          tooltip: l10n.commonRestore,
+                          icon: const Icon(Icons.restore),
+                          onPressed: () => Navigator.pop(ctx, note),
+                        ),
                       ),
-                    ),
-                    const SizedBox(height: 8),
-                    SizedBox(
-                      height: 320,
-                      child: ListView(
-                        shrinkWrap: true,
-                        children: [
-                          for (final note in widget.deletedNotes)
-                            Card(
-                              child: ListTile(
-                                title: Text(
-                                  note['title']?.toString() ?? 'Untitled note',
-                                ),
-                                subtitle: Text(
-                                  note['description']?.toString() ??
-                                      note['excerpt']?.toString() ??
-                                      '',
-                                  maxLines: 2,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                                trailing: TextButton(
-                                  onPressed: () async {
-                                    await widget.onRestoreDeletedNote(note);
-                                    if (context.mounted) {
-                                      Navigator.of(context).pop();
-                                    }
-                                  },
-                                  child: const Text('Restore'),
-                                ),
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
                   ],
                 ),
         ),
         actions: [
+          if (widget.deletedNotes.isNotEmpty)
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, <String, dynamic>{}),
+              child: Text(l10n.settingsEmptyRecycleBin),
+            ),
           TextButton(
-            onPressed: () => Navigator.of(context).pop(),
-            child: const Text('Close'),
+            onPressed: () => Navigator.pop(ctx),
+            child: Text(l10n.commonClose),
           ),
         ],
       ),
     );
+    if (note == null || !mounted) return;
+    try {
+      if (note.isEmpty) {
+        final confirmed = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => ConfirmWithDelayDialog(
+            title: l10n.settingsEmptyRecycleBin,
+            message:
+                widget.deletedNotes.map((item) => item['title']).join('\n'),
+            confirmLabel: l10n.commonDelete,
+            delaySeconds: 3,
+          ),
+        );
+        if (confirmed != true || !mounted) return;
+        await widget.onEmptyDeletedNotes();
+      } else {
+        await widget.onRestoreDeletedNote(note);
+      }
+    } catch (error) {
+      if (mounted)
+        _feedback.value = ActionFeedback(
+          message:
+              'Recycle bin unchanged: Editor.Sync.Notes/recycle — ${describeRequestFailure(error)}.',
+          isError: true,
+        );
+    }
   }
 
   @override
@@ -678,19 +681,8 @@ class _SettingsPageState extends State<_SettingsPage> {
     return ListView(
       padding: const EdgeInsets.all(20),
       children: [
-        // No "Settings" headline here: the shell's navigation
-        // (sidebar in the wide layout, drawer in compact) already labels
-        // this destination "Settings" (l10n.navSettings). A body headline
-        // made the word "Settings" appear twice on screen at once. This
-        // was the only main page that duplicated its nav label as a body
-        // title — Notes / Course / Activity render no such headline — so
-        // dropping it keeps exactly one "Settings" and matches the other
-        // tabs. The descriptive line below stays as the page's intro.
-        const Text(
-          'Manage your account, preferences, and local data. Online '
-          'account settings require an active login; local '
-          'preferences work offline.',
-        ),
+        if (!_inFolder)
+          Text(AppLocalizations.of(context).settingsManageAccountPreferences),
         ValueListenableBuilder<ActionFeedback?>(
           valueListenable: _feedback,
           builder: (context, feedback, _) {
@@ -749,37 +741,46 @@ class _SettingsPageState extends State<_SettingsPage> {
             ),
           ],
           const Divider(height: 0, indent: 16, endIndent: 16),
+          if (!_inFolder)
+            ListTile(
+              leading: const Icon(Icons.cloud_outlined),
+              title: Text(l10n.settingsBackendTitle),
+              subtitle: Text(
+                widget.localSettings['offline_mode'] == true
+                    ? l10n.settingsBackendOfflineSummary(
+                        widget.apiBaseUrl ?? '—',
+                      )
+                    : l10n.settingsBackendOnlineSummary(
+                        widget.apiBaseUrl ?? '—',
+                      ),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () {
+                Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (_) => _BackendSettingsPage(parent: this),
+                  ),
+                );
+              },
+            ),
+          if (!_inFolder) const Divider(height: 0, indent: 16, endIndent: 16),
           ListTile(
-            leading: const Icon(Icons.cloud_outlined),
-            title: Text(l10n.settingsBackendTitle),
+            leading: const Icon(Icons.folder_outlined),
+            title: Text(l10n.settingsLocalDataTitle),
             subtitle: Text(
-              widget.localSettings['offline_mode'] == true
-                  ? 'Offline mode is on. API URL: '
-                      '${widget.apiBaseUrl ?? "—"}'
-                  : 'Online. API URL: ${widget.apiBaseUrl ?? "—"}',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
+              _inFolder
+                  ? l10n.settingsLocalDataSummary(
+                      widget.localDraftCount,
+                      widget.localCourseCount,
+                    )
+                  : l10n.settingsLocalDataSubtitle,
             ),
             trailing: const Icon(Icons.chevron_right),
             onTap: () {
               Navigator.of(context).push(
-                MaterialPageRoute(
-                  builder: (_) => _BackendSettingsPage(parent: this),
-                ),
-              );
-            },
-          ),
-          const Divider(height: 0, indent: 16, endIndent: 16),
-          ListTile(
-            leading: const Icon(Icons.folder_outlined),
-            title: Text(l10n.settingsLocalDataTitle),
-            subtitle: Text(l10n.settingsLocalDataSubtitle),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: () {
-              Navigator.of(context).push(
-                MaterialPageRoute(
-                  builder: (_) => _LocalDataPage(parent: this),
-                ),
+                MaterialPageRoute(builder: (_) => _LocalDataPage(parent: this)),
               );
             },
           ),
@@ -788,8 +789,14 @@ class _SettingsPageState extends State<_SettingsPage> {
             leading: const Icon(Icons.delete_outline),
             title: Text(l10n.settingsRecycleBinTitle),
             subtitle: Text(
-              '$recoverableCount synced draft(s) recoverable, '
-              '${widget.deletedNotes.length} cloud note(s) trashed.',
+              _inFolder
+                  ? '${l10n.localFolderFieldBrowser} $recoverableCount · ${l10n.localFolderFieldFolder} ${widget.deletedNotes.length}'
+                  : _isAuthenticated
+                      ? l10n.settingsRecycleBinSummary(
+                          recoverableCount,
+                          widget.deletedNotes.length,
+                        )
+                      : l10n.settingsLocalRecycleCount(recoverableCount),
             ),
             trailing: const Icon(Icons.chevron_right),
             onTap: () {
@@ -801,21 +808,16 @@ class _SettingsPageState extends State<_SettingsPage> {
             },
           ),
           const Divider(height: 0, indent: 16, endIndent: 16),
-          ListTile(
-            leading: Icon(
-              Icons.science_outlined,
-              color: Theme.of(context).colorScheme.tertiary,
-            ),
-            title: Text(l10n.settingsDeveloperTitle),
-            subtitle: Text(l10n.settingsDeveloperSubtitle),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: () {
-              Navigator.of(context).push(
-                MaterialPageRoute(
-                  builder: (_) => _DeveloperSettingsPage(parent: this),
-                ),
-              );
-            },
+          DeveloperMenu(
+            courseSyncBuilder: widget.courseSyncBuilder,
+            githubSyncCardBuilder: widget.githubSyncCardBuilder,
+            onRestoreTemplateCourses: !_inFolder &&
+                    (widget.profile?['is_staff'] == true ||
+                        widget.profile?['is_superuser'] == true)
+                ? widget.onRestoreTemplateCourses
+                : null,
+            onImportAppleJournal: widget.onImportAppleJournal,
+            onClearLegacyStorage: widget.onClearLegacyStorage,
           ),
           const Divider(height: 0, indent: 16, endIndent: 16),
           ListTile(

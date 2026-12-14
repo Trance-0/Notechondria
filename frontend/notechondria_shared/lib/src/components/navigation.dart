@@ -13,13 +13,13 @@ class ConfirmWithDelayDialog extends StatefulWidget {
     super.key,
     required this.title,
     required this.message,
-    this.confirmLabel = 'Delete',
+    this.confirmLabel,
     this.delaySeconds = 3,
   });
 
   final String title;
   final String message;
-  final String confirmLabel;
+  final String? confirmLabel;
   final int delaySeconds;
 
   @override
@@ -68,7 +68,9 @@ class _ConfirmWithDelayDialogState extends State<ConfirmWithDelayDialog> {
     final enabled = _remaining <= 0;
     final l10n = AppLocalizations.of(context);
     final copied = _copied;
+    final confirm = widget.confirmLabel ?? l10n.commonDelete;
     return AlertDialog(
+      scrollable: true,
       title: Text(widget.title),
       // Selectable + a Copy action (0.1.199): the dialog is its own route,
       // so the page's SelectionArea does not cover it.
@@ -92,18 +94,14 @@ class _ConfirmWithDelayDialogState extends State<ConfirmWithDelayDialog> {
         ),
         TextButton(
           onPressed: () => Navigator.of(context).pop(false),
-          child: const Text('Cancel'),
+          child: Text(l10n.commonCancel),
         ),
         FilledButton(
           onPressed: enabled ? () => Navigator.of(context).pop(true) : null,
           style: FilledButton.styleFrom(
             backgroundColor: Theme.of(context).colorScheme.error,
           ),
-          child: Text(
-            enabled
-                ? widget.confirmLabel
-                : '${widget.confirmLabel} ($_remaining)',
-          ),
+          child: Text(enabled ? confirm : '$confirm ($_remaining)'),
         ),
       ],
     );

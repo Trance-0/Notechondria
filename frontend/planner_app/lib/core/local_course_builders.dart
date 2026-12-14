@@ -39,9 +39,15 @@ extension _AppShellLocalCourseBuildersX on _AppShellState {
 
   Future<Map<String, dynamic>> _createLocalCourse(
     String title,
-    String description,
-  ) async {
-    final course = _buildLocalCourse(title: title, description: description);
+    String description, {
+    int? hue,
+    String? cover,
+  }) async {
+    final course = {
+      ..._buildLocalCourse(title: title, description: description),
+      if (hue != null) 'color_hue': hue,
+      if (cover != null) 'cover_image_url': cover,
+    };
     _localCourses = [course, ..._localCourses];
     _localStats = {
       ..._localStats,
@@ -50,9 +56,6 @@ extension _AppShellLocalCourseBuildersX on _AppShellState {
     };
     await persistLocalCourses();
     await persistLocalStats();
-    _selectedCourse = course;
-    _selectedIndex = 2;
-    _courseNotes = _localNotesForCourse(course);
     refreshState();
     log(
       level: DebugLogLevel.info,
@@ -65,10 +68,13 @@ extension _AppShellLocalCourseBuildersX on _AppShellState {
   }
 
   int? _draftCourseId(Map<String, dynamic> draft) {
-    final metadata =
-        _decodeNoteMetadata(draft['metadata_json']?.toString() ?? '{}');
-    return (metadata['course_id'] as num?)?.toInt() ??
-        (draft['course_id'] as num?)?.toInt();
+    final metadata = _decodeNoteMetadata(
+      draft['metadata_json']?.toString() ?? '{}',
+    );
+    final course = draft['course'];
+    return (draft['course_id'] as num?)?.toInt() ??
+        (course is Map ? (course['id'] as num?)?.toInt() : null) ??
+        (metadata['course_id'] as num?)?.toInt();
   }
 
   Map<String, dynamic> _remapDraftCourseId(
@@ -76,8 +82,9 @@ extension _AppShellLocalCourseBuildersX on _AppShellState {
     int fromCourseId,
     int toCourseId,
   ) {
-    final metadata =
-        _decodeNoteMetadata(draft['metadata_json']?.toString() ?? '{}');
+    final metadata = _decodeNoteMetadata(
+      draft['metadata_json']?.toString() ?? '{}',
+    );
     if ((metadata['course_id'] as num?)?.toInt() == fromCourseId) {
       metadata['course_id'] = toCourseId;
     }
@@ -90,7 +97,8 @@ extension _AppShellLocalCourseBuildersX on _AppShellState {
   }
 
   Future<Map<String, dynamic>> _syncLocalCourse(
-      Map<String, dynamic> course) async {
+    Map<String, dynamic> course,
+  ) async {
     final token = _token;
     if (token == null || token.isEmpty) {
       throw Exception(
@@ -103,14 +111,19 @@ extension _AppShellLocalCourseBuildersX on _AppShellState {
       'title': course['title'],
       'description': course['description'] ?? '',
       'client_course_id': course['client_course_id'],
+      if (course['color_hue'] != null) 'color_hue': course['color_hue'],
+      if (course['cover_image_url'] != null)
+        'cover_image_url': course['cover_image_url'],
     });
     final localId = (course['id'] as num?)?.toInt();
     final remoteId = (created['id'] as num?)?.toInt();
     if (localId != null && remoteId != null) {
       _localDrafts = _localDrafts
-          .map((draft) => _draftCourseId(draft) == localId
-              ? _remapDraftCourseId(draft, localId, remoteId)
-              : draft)
+          .map(
+            (draft) => _draftCourseId(draft) == localId
+                ? _remapDraftCourseId(draft, localId, remoteId)
+                : draft,
+          )
           .toList(growable: false);
     }
     final selectedCourseId = (_selectedCourse?['id'] as num?)?.toInt();
@@ -135,12 +148,11 @@ extension _AppShellLocalCourseBuildersX on _AppShellState {
     await persistLocalCourses();
     await persistLocalDrafts();
     await persistLocalStats();
-    await _persistLocalCache();
     log(
       level: DebugLogLevel.info,
       source: 'Planner.Sync.Courses/push',
       message: "Local course synced: Planner.Sync.Courses/push \u2014 "
-          "'${course['title']}' created on server; local ID remapped; "
+          "'${course['title']}' created in ${inFolderMode ? "the folder" : "the cloud"}; local ID remapped; "
           'local copy moved to client-side recycle bin.',
     );
     return created;
@@ -177,7 +189,7 @@ extension _AppShellLocalCourseBuildersX on _AppShellState {
           .toList(),
       'editor_mode': editorMode,
       'is_public': false,
-      'course_id': null,
+      'course_id': _decodeNoteMetadata(metadataJson)['course_id'],
       'date_created': createdAt ?? nowIso,
       'last_edit': nowIso,
       'is_local_draft': true,
@@ -190,7 +202,8 @@ extension _AppShellLocalCourseBuildersX on _AppShellState {
   }
 
   Future<Map<String, dynamic>> _syncLocalDraft(
-      Map<String, dynamic> draft) async {
+    Map<String, dynamic> draft,
+  ) async {
     final token = _token;
     if (token == null || token.isEmpty) {
       throw Exception(
@@ -199,9 +212,11 @@ extension _AppShellLocalCourseBuildersX on _AppShellState {
         'no cloud session; sign in first.',
       );
     }
-    var metadata =
-        _decodeNoteMetadata(draft['metadata_json']?.toString() ?? '{}');
-    final assignedCourseId = (metadata['course_id'] as num?)?.toInt();
+    var metadata = _decodeNoteMetadata(
+      draft['metadata_json']?.toString() ?? '{}',
+    );
+    final assignedCourseId = _draftCourseId(draft);
+    metadata['course_id'] = assignedCourseId;
     if (assignedCourseId != null && assignedCourseId < 0) {
       Map<String, dynamic>? localCourse;
       for (final item in _localCourses) {
@@ -212,10 +227,7 @@ extension _AppShellLocalCourseBuildersX on _AppShellState {
       }
       if (localCourse != null) {
         final syncedCourse = await _syncLocalCourse(localCourse);
-        metadata = {
-          ...metadata,
-          'course_id': syncedCourse['id'],
-        };
+        metadata = {...metadata, 'course_id': syncedCourse['id']};
         draft = _remapDraftCourseId(
           draft,
           assignedCourseId,
@@ -241,21 +253,24 @@ extension _AppShellLocalCourseBuildersX on _AppShellState {
         'description': draft['description'] ?? '',
         'content': draft['content'] ?? '',
         'editor_mode': _normalizeEditorMode(draft['editor_mode']),
+        if (draft['custom_meta'] != null) 'custom_meta': draft['custom_meta'],
         'course_id': metadata['course_id'],
         'metadata_json': jsonEncode(metadata),
         'is_public': false,
       });
       _localDrafts = _localDrafts
-          .map((item) => item['id'] == draft['id']
-              ? {
-                  ...draft,
-                  'last_edit': updated['last_edit'] ?? draft['last_edit'],
-                  'metadata_json': jsonEncode({
-                    ...metadata,
-                    'source_note_last_edit': updated['last_edit'],
-                  }),
-                }
-              : item)
+          .map(
+            (item) => item['id'] == draft['id']
+                ? {
+                    ...draft,
+                    'last_edit': updated['last_edit'] ?? draft['last_edit'],
+                    'metadata_json': jsonEncode({
+                      ...metadata,
+                      'source_note_last_edit': updated['last_edit'],
+                    }),
+                  }
+                : item,
+          )
           .toList(growable: false);
       _localStats = {
         ..._localStats,
@@ -265,10 +280,7 @@ extension _AppShellLocalCourseBuildersX on _AppShellState {
       };
       await persistLocalDrafts();
       await persistLocalStats();
-      await _loadLearnerNotes(reset: true, query: _learnerSearchQuery);
-      if (mounted) {
-        refreshState();
-      }
+      if (mounted) _noteSaved(updated);
       log(
         level: DebugLogLevel.info,
         source: 'Planner.Sync.Notes/push',
@@ -283,6 +295,7 @@ extension _AppShellLocalCourseBuildersX on _AppShellState {
       'description': draft['description'] ?? '',
       'content': draft['content'] ?? '',
       'editor_mode': _normalizeEditorMode(draft['editor_mode']),
+      if (draft['custom_meta'] != null) 'custom_meta': draft['custom_meta'],
       'course_id': metadata['course_id'],
       'metadata_json': jsonEncode(metadata),
       'client_draft_id': draft['client_draft_id'],
@@ -307,15 +320,13 @@ extension _AppShellLocalCourseBuildersX on _AppShellState {
     };
     await persistLocalDrafts();
     await persistLocalStats();
-    await _loadLearnerNotes(reset: true, query: _learnerSearchQuery);
-    if (mounted) {
-      refreshState();
-    }
+    await knowledgeLibrary.replaceNote(draft, created);
+    if (mounted) _noteSaved(created);
     log(
       level: DebugLogLevel.info,
       source: 'Planner.Sync.Notes/push',
       message: "Local draft synced: Planner.Sync.Notes/push \u2014 "
-          "'${draft['title']}' created on server; local draft moved to "
+          "'${draft['title']}' created in ${inFolderMode ? "the folder" : "the cloud"}; local draft moved to "
           'client-side recycle bin (restore from Settings).',
     );
     return created;

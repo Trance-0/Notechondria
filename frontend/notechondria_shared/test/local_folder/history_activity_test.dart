@@ -181,23 +181,12 @@ void main() {
       await createNote(c,
           title: 'Private note', content: 'one two three', extra: {'course_id': course['id']});
       await createNote(c, title: 'Loose note', content: 'x');
-      await fs.writeText(kPlannerEventsPath, jsonEncode({
-        'schema_version': 1,
-        'events': [
-          {'id': 1, 'title': 'Exam', 'event_date': '2026-10-25', 'difficulty_weight': 3,
-              'is_completed': false, 'client_local_id': 'loc-1'},
-          {'id': 2, 'title': 'Old', 'event_date': '2026-10-01', 'difficulty_weight': 1,
-              'is_completed': false},
-          {'id': 3, 'title': 'Done', 'event_date': '2026-10-26', 'difficulty_weight': 2,
-              'is_completed': true},
-        ],
-      }));
       final r = await callApi(c, 'GET', '/front-page/');
       expect(r.statusCode, 200, reason: r.body);
       final page = mapOf(r);
       expect(page.keys.toSet(), {
         'default_course', 'carousel_courses', 'recent_notes',
-        'recommended_notes', 'collections', 'heatmap', 'upcoming_events',
+        'recommended_notes', 'collections',
       });
       final carousel = page['carousel_courses'] as List;
       expect([for (final x in carousel) (x as Map)['title']], ['Bio']);
@@ -207,61 +196,17 @@ void main() {
       expect([for (final n in recommended) (n as Map)['title']],
           containsAll(['Private note', 'Loose note']));
       expect((recommended.first as Map)['is_public'], isFalse);
-      final upcoming = page['upcoming_events'] as List;
-      expect([for (final e in upcoming) (e as Map)['title']], ['Exam']);
-      expect((upcoming.single as Map).containsKey('client_local_id'), isFalse);
-
-      final heatmap = page['heatmap'] as Map;
-      expect(heatmap['today'], '2026-10-19');
-      expect(heatmap['days_before'], 364);
-      expect(heatmap['days_after'], 28);
-      expect(heatmap['start_date'], '2025-10-20');
-      expect(heatmap['end_date'], '2026-11-16');
-      final cells = heatmap['cells'] as List;
-      expect(cells.length, 364 + 28 + 1);
-      final today = cells.firstWhere((x) => (x as Map)['is_today'] == true) as Map;
-      expect(today['kind'], 'today');
-      expect(today['past_value'], 2, reason: 'two notes created today');
-      final exam = cells.firstWhere((x) => (x as Map)['date'] == '2026-10-25') as Map;
-      expect(exam['future_value'], 3);
-      expect(exam['intensity'], 3);
-      expect(heatmap['max_past_value'], 2);
-      expect(heatmap['max_future_value'], 3);
+      expect(fs.textOf(kPlannerHeatmapPath), isNull);
     });
 
-    test('heatmap.json counts created notes per day; GET /heatmap/', () async {
+    test('creating a note leaves historical tracking records unchanged', () async {
       final (c, fs) = await folderApp(now: () => _noon);
-      await createNote(c, title: 'A', content: List.filled(250, 'w').join(' '));
-      final saved = jsonDecode(fs.textOf(kPlannerHeatmapPath)!) as Map;
-      expect(saved['days'], {
-        '2026-10-19': {'created_notes': 1, 'peak_words': 250},
-      });
-      final note = await createNote(c, title: 'B', extra: {'client_draft_id': 'd1'});
-      // An upsert of an existing draft is an edit, which the heatmap ignores.
-      await createNote(c, title: 'B2', extra: {'client_draft_id': 'd1'});
-      expect(note['title'], 'B');
-      final again = jsonDecode(fs.textOf(kPlannerHeatmapPath)!) as Map;
-      expect((again['days'] as Map)['2026-10-19'],
-          {'created_notes': 2, 'peak_words': 250});
-      final r = await callApi(c, 'GET', '/heatmap/');
-      expect(r.statusCode, 200);
-      final h = mapOf(r);
-      expect(h['days_before'], 182);
-      expect((h['cells'] as List).length, 365);
-      expect(h['max_past_value'], 2, reason: 'peak 250 words grades 2');
-    });
-
-    test('an unparsable heatmap.json is kept and the note still saves (201-N7)', () async {
-      final logs = <String>[];
-      final (c, fs) = await folderApp(now: () => _noon, logs: logs);
-      for (final bad in ['{"days": {"2026-10-18":', '[1, 2]', '{"days": 3}']) {
-        await fs.writeText(kPlannerHeatmapPath, bad);
-        final note = await createNote(c, title: 'A $bad', content: 'one two');
-        expect(note['title'], 'A $bad');
-        expect(fs.textOf(kPlannerHeatmapPath), bad);
+      const old = '{"days":{"2026-10-19":{"created_notes":2,"peak_words":250}}}';
+      for (final data in [old, '{"days":']) {
+        await fs.writeText(kPlannerHeatmapPath, data);
+        await createNote(c, title: 'New note', content: 'one two three');
+        expect(fs.textOf(kPlannerHeatmapPath), data);
       }
-      expect(logs.where((l) => l == LocalFolderMessages.heatmapNotUpdated(kPlannerHeatmapPath)),
-          hasLength(3));
     });
 
     test('an empty folder answers an empty front page', () async {
@@ -270,8 +215,7 @@ void main() {
       expect(page['default_course'], isNull);
       expect(page['carousel_courses'], isEmpty);
       expect(page['recommended_notes'], isEmpty);
-      expect(page['upcoming_events'], isEmpty);
-      expect((page['heatmap'] as Map)['max_past_value'], 0);
+      expect(page.containsKey('heatmap'), isFalse);
     });
   });
 }

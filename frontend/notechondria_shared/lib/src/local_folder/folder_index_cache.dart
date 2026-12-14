@@ -73,7 +73,7 @@ class FolderIndexCache {
   /// This tab's index changes while a scan runs (L2A-2).
   IndexChangeLog? _scanLog;
   Timer? _flushTimer;
-  bool _indexDirty = false;
+  IndexChangeLog _dirty = IndexChangeLog();
   ScanProgress? _progress;
 
   FolderIndex? get index => _index;
@@ -84,7 +84,7 @@ class FolderIndexCache {
   void setIndex(FolderIndex? index, {bool fromFile = false}) {
     _flushTimer?.cancel();
     _flushTimer = null;
-    _indexDirty = false;
+    _dirty = IndexChangeLog();
     _index = index;
     _unverified = {
       if (fromFile && index != null)
@@ -103,16 +103,18 @@ class FolderIndexCache {
   /// for those made after that hold (L2A-2).
   Future<ScanResult> scan(FolderJournal journal,
       {FolderIndex? previous, Set<String> changedPaths = const {}}) async {
+    final folder = _folder()!;
     final during = _scanLog = IndexChangeLog();
     var applied = 0;
     try {
       final result = await _scanner(journal).scan(
           previous: previous,
           changedPaths: changedPaths,
-          beforeWrite: (files) {
-            during.applyTo(files);
+          beforeWrite: (files) async {
             applied = during.length;
+            applyIndexChanges(files, await during.resolve(folder, files));
           });
+      if (!identical(folder, _folder())) return result;
       final files = Map<String, IndexedFile>.of(result.index.files);
       during.applyTo(files, from: applied);
       setIndex(FolderIndex(
@@ -120,7 +122,10 @@ class FolderIndexCache {
           generatedAt: result.index.generatedAt,
           files: files,
           layoutVersion: result.index.layoutVersion));
-      if (during.length > applied) _scheduleFlush();
+      if (during.length > applied) {
+        _dirty = during;
+        _scheduleFlush();
+      }
       return ScanResult(
           index: _index!,
           fixes: result.fixes,
@@ -168,12 +173,28 @@ class FolderIndexCache {
             files: const {});
     _index = base.withChanges(changes, removedDirs: removedDirs);
     _scanLog?.add(changes, removedDirs);
-    if (written) _scheduleFlush();
+    _dirty.add(changes, removedDirs);
+    _scheduleFlush();
     _onIndexChanged();
   }
 
+  /// A journal replay, interrupted commit or a write in another tab
+  /// invalidates snapshots even on file systems with coarse timestamps.
+  /// The next listing rebuilds changed entries, including new sidecar IDs.
+  void invalidate(Iterable<String> paths) {
+    final index = _index;
+    if (index == null) return;
+    final affected = <String, IndexedFile?>{
+      for (final path in paths)
+        if (isIndexedPath(path)) path: null,
+    };
+    if (affected.isEmpty) return;
+    _index = index.withChanges(affected);
+    _scanLog?.add(affected, const []);
+    _unverified.removeAll(affected.keys);
+  }
+
   void _scheduleFlush() {
-    _indexDirty = true;
     _flushTimer ??= zone.run(() => Timer(indexFlushDelay, () {
           _flushTimer = null;
           unawaited(flushIndex());
@@ -188,19 +209,26 @@ class FolderIndexCache {
     _flushTimer?.cancel();
     _flushTimer = null;
     final folder = _folder();
-    if (!_indexDirty || folder == null || !_isActive()) {
-      return;
-    }
-    _indexDirty = false;
+    if (_dirty.length == 0 || folder == null || !_isActive()) return;
     try {
       await locks.run(_lockName(), FolderLockMode.exclusive, () async {
-        final index = _index;
-        if (index != null && identical(folder, _folder())) {
-          await folder.writeText(kIndexPath, index.encode());
-        }
+        final current = _index;
+        if (current == null ||
+            !identical(folder, _folder()) ||
+            _dirty.length == 0) return;
+        // Never replace a newer index with a stale tab's entire snapshot.
+        // Only this tab's dirty paths are read back and merged.
+        final latest =
+            await readFolderIndex(folder, folderId: current.folderId) ??
+                current;
+        final changes = _dirty;
+        final updates =
+            await changes.resolve(folder, latest.files, current: current);
+        await folder.writeText(
+            kIndexPath, latest.withChanges(updates).encode());
+        if (identical(_dirty, changes)) _dirty = IndexChangeLog();
       });
     } catch (error) {
-      _indexDirty = true;
       log(LocalFolderLogLevel.warning,
           scrubSessionSentinels(LocalFolderMessages.indexNotSaved('$error')));
     }

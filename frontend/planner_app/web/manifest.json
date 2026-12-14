@@ -1,11 +1,11 @@
 {
-    "name": "Notechondria Planner",
-    "short_name": "Planner",
+    "name": "Notechondria Library",
+    "short_name": "Library",
     "start_url": ".",
     "display": "standalone",
-    "background_color": "#4338CA",
-    "theme_color": "#4338CA",
-    "description": "Course planner with calendars, deadlines, and activity tracking for the Notechondria platform.",
+    "background_color": "#0F766E",
+    "theme_color": "#0F766E",
+    "description": "Discover, save and organize notes in a personal knowledge library.",
     "orientation": "any",
     "prefer_related_applications": false,
     "icons": [

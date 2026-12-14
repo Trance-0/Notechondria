@@ -82,7 +82,7 @@ String friendlyError(
 
 /// Used when neither the raw message nor the caller names the
 /// module/process that failed.
-const String _kUnknownSource = 'Backend.HTTP/request';
+const String _kUnknownSource = 'Shared.HTTP/request';
 
 /// Matches the `Module.Sub/process` token of a §1.8 message, e.g.
 /// `Portal.HTTP/request` or `Backend.Auth/GET`. The module needs at least

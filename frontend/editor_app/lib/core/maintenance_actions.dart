@@ -13,10 +13,12 @@ extension _AppShellMaintenanceX on _AppShellState {
     final noteId = (note['id'] as num?)?.toInt();
     if (noteId == null) return;
     if (noteId < 0) {
+      await _moveDraftToLocalTrash(note);
       _localDrafts = _localDrafts
           .where((item) => item['id'] != noteId)
           .toList(growable: false);
       await persistLocalDrafts();
+      await knowledgeLibrary.forget(note);
       refreshState();
       log(
         level: DebugLogLevel.info,
@@ -32,10 +34,11 @@ extension _AppShellMaintenanceX on _AppShellState {
       throw Exception(
         'Note not deleted: '
         'Editor.Sync.Notes/delete \u2014 '
-        'no cloud session; sign in first.',
+        '$_sessionHint',
       );
     }
     await widget.client.deleteNote(token, noteId);
+    await knowledgeLibrary.forget(note);
     _deletedNotes = await widget.client.getDeletedNotes(token);
     await _loadLearnerNotes(reset: true, query: _learnerSearchQuery);
     refreshState();
@@ -44,7 +47,7 @@ extension _AppShellMaintenanceX on _AppShellState {
       source: 'Editor.Sync.Notes/delete',
       message: "Note moved to recycle bin: "
           "Editor.Sync.Notes/delete \u2014 "
-          "'${note['title']}' soft-deleted on server.",
+          "'${note['title']}' moved to the recycle bin in $_destination.",
     );
   }
 
@@ -54,7 +57,7 @@ extension _AppShellMaintenanceX on _AppShellState {
       throw Exception(
         'Note not restored: '
         'Editor.Sync.Notes/restore \u2014 '
-        'no cloud session; sign in first.',
+        '$_sessionHint',
       );
     }
     final noteId = (note['id'] as num?)?.toInt();
@@ -77,7 +80,7 @@ extension _AppShellMaintenanceX on _AppShellState {
       throw Exception(
         'Recycle bin not emptied: '
         'Editor.Sync.Notes/empty_trash \u2014 '
-        'no cloud session; sign in first.',
+        '$_sessionHint',
       );
     }
     await widget.client.emptyDeletedNotes(token);
@@ -88,7 +91,7 @@ extension _AppShellMaintenanceX on _AppShellState {
       level: DebugLogLevel.info,
       source: 'Editor.Sync.Notes/empty_trash',
       message: 'Recycle bin emptied: Editor.Sync.Notes/empty_trash \u2014 '
-          'all soft-deleted notes purged on the server.',
+          'recycle bin emptied in $_destination.',
     );
   }
 
@@ -153,7 +156,7 @@ extension _AppShellMaintenanceX on _AppShellState {
       }
     }
     await persistLocalDrafts();
-    if (mounted) refreshState();
+    if (mounted) await _loadLearnerNotes(reset: true);
   }
 
   Future<ActionFeedback> _syncAllLocalData({bool announce = true}) async {
@@ -178,21 +181,27 @@ extension _AppShellMaintenanceX on _AppShellState {
       return feedback;
     }
     final token = _token;
-    if (token == null || token.isEmpty) {
-      return const ActionFeedback(
-          message: 'Local data not synced: '
-              'Editor.Sync.Notes/push_all \u2014 '
-              'no cloud session; sign in first.',
-          isError: true);
+    if (token == null ||
+        token.isEmpty ||
+        (inFolderMode && !canMoveBrowserDataToFolder)) {
+      return ActionFeedback(
+        message: 'Local data not synced: '
+            'Editor.Sync.Notes/push_all \u2014 '
+            '$_sessionHint',
+        isError: true,
+      );
     }
     try {
       await _syncAllLocalCourses();
       await _syncAllLocalDrafts();
-      await _loadInitialData();
-      const feedback = ActionFeedback(
-          message: 'Local data synced: '
-              'Editor.Sync.Notes/push_all \u2014 '
-              'all local courses and drafts pushed to cloud.');
+      final failed = _localCourses.length +
+          _localDrafts.where((item) => item['last_sync_error'] != null).length;
+      final feedback = ActionFeedback(
+        message: failed == 0
+            ? 'Local data synced: Editor.Sync.Notes/push_all — saved to $_destination.'
+            : 'Sync incomplete: Editor.Sync.Notes/push_all — $failed items kept locally. Retry after reconnecting.',
+        isError: failed > 0,
+      );
       if (announce) showMessage(feedback.message);
       return feedback;
     } catch (error) {
@@ -223,6 +232,9 @@ extension _AppShellMaintenanceX on _AppShellState {
   }
 
   Future<ActionFeedback> _clearLocalData() async {
+    for (final draft in _localDrafts) {
+      await knowledgeLibrary.forget(draft);
+    }
     _localDrafts = const [];
     _localCourses = const [];
     _localTrashedDrafts = const [];
@@ -230,11 +242,13 @@ extension _AppShellMaintenanceX on _AppShellState {
     _deletedNotes = const [];
     _selectedNote = null;
     _selectedCourse = null;
-    _courseNotes = const [];
+    _selectedCategoryId = null;
+    _uncategorizedSelected = false;
     // Clear cached remote data so stale template courses don't survive.
     _localCache = _LocalAppStore.defaultCache();
     _localStats = {
       ..._LocalAppStore.defaultStats(),
+      'starter_workspace_seeded_at': DateTime.now().toUtc().toIso8601String(),
       'local_data_clears':
           ((_localStats['local_data_clears'] as num?)?.toInt() ?? 0) + 1,
     };
@@ -244,38 +258,28 @@ extension _AppShellMaintenanceX on _AppShellState {
     await _persistLocalTrashedCourses();
     await persistLocalStats();
     await _persistLocalCache();
-    // Re-seed with just an Inbox so the workspace is never truly empty.
-    await _ensureStarterWorkspace();
-    _selectedCourse = _chooseDefaultCourse(
-      remoteCourses: _courses,
-      localCourses: _localCourses,
-      frontPage: _frontPage,
-    );
     if (mounted) refreshState();
     log(
       level: DebugLogLevel.info,
       source: 'Editor.LocalStore/clear',
       message: 'Local data cleared: Editor.LocalStore/clear \u2014 '
-          'all drafts/courses/stats/cache wiped and a fresh Inbox seeded.',
+          'browser drafts, categories and cache cleared.',
     );
     return const ActionFeedback(
-        message: 'Local data cleared: Editor.LocalStore/clear \u2014 '
-            'all drafts and categories wiped; fresh Inbox created.');
+      message: 'Local data cleared: Editor.LocalStore/clear \u2014 '
+          'browser drafts, categories and cache cleared.',
+    );
   }
 
   Future<void> _copyFrontendLogs() async {
     final content = uiLogs.join('\n');
-    await Clipboard.setData(ClipboardData(text: content));
+    if (!await copyMessageToClipboard(context, content)) return;
     _localStats = {
       ..._localStats,
       'logs_copied': ((_localStats['logs_copied'] as num?)?.toInt() ?? 0) + 1,
     };
     refreshState();
     await persistLocalStats();
-    showMessage(
-      'Logs copied: Editor.LocalStore/copy_logs \u2014 '
-      'frontend debug log now on the clipboard.',
-    );
   }
 
   /// Re-seeds the local starter Inbox + welcome note. Works regardless
@@ -374,10 +378,11 @@ extension _AppShellMaintenanceX on _AppShellState {
     final token = _token;
     if (token == null || token.isEmpty) {
       return const ActionFeedback(
-          message: 'Template courses not restored: '
-              'Editor.LocalStore/restore_templates \u2014 '
-              'no cloud session; sign in with an admin account first.',
-          isError: true);
+        message: 'Template courses not restored: '
+            'Editor.LocalStore/restore_templates \u2014 '
+            'Open Settings and sign in as an administrator.',
+        isError: true,
+      );
     }
     try {
       final result = await widget.client.restoreTemplateCourses(token);

@@ -169,12 +169,7 @@ class _LocalAppStore {
   }
 
   static Map<String, dynamic> defaultCache() {
-    return {
-      'front_page': <String, dynamic>{},
-      'courses': <Map<String, dynamic>>[],
-      'activity': <Map<String, dynamic>>[],
-      'updated_at': null,
-    };
+    return {'courses': <Map<String, dynamic>>[], 'updated_at': null};
   }
 
   static Future<_LocalAppSnapshot> load() async {
@@ -194,14 +189,25 @@ class _LocalAppStore {
     }
     return _LocalAppSnapshot(
       settings: _decodeMap(prefs.getString(_settingsKey), defaultSettings()),
-      drafts: _decodeList(prefs.getString(_draftsKey)),
-      courses: _decodeList(prefs.getString(_coursesKey)),
+      drafts: _decodeLocalRows(prefs.getString(_draftsKey)),
+      courses: _decodeLocalRows(prefs.getString(_coursesKey)),
       stats: _decodeMap(prefs.getString(_statsKey), defaultStats()),
       cache: _decodeMap(prefs.getString(_cacheKey), defaultCache()),
       logs: _decodeStringList(prefs.getString(_logsKey)),
       trashedDrafts: trashedDrafts,
       trashedCourses: trashedCourses,
     );
+  }
+
+  /// Earlier recycle-bin restores put a string client key into the
+  /// numeric local id field. Preserve the record and assign a draft id.
+  static List<Map<String, dynamic>> _decodeLocalRows(String? raw) {
+    final rows = _decodeList(raw);
+    var next = -DateTime.now().microsecondsSinceEpoch;
+    for (final row in rows) {
+      if (row['id'] is! int) row['id'] = next--;
+    }
+    return rows;
   }
 
   /// Drops entries whose `trashed_at` is older than [_trashTtlDays]
@@ -228,7 +234,11 @@ class _LocalAppStore {
 
   static Future<void> saveDrafts(List<Map<String, dynamic>> drafts) async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_draftsKey, jsonEncode(drafts));
+    if (!await prefs.setString(_draftsKey, jsonEncode(drafts))) {
+      throw Exception(
+        'Browser storage declined the write. Free space and try again.',
+      );
+    }
   }
 
   static Future<void> saveCourses(List<Map<String, dynamic>> courses) async {

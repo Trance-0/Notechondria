@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import '../local_folder/folder_messages.dart' show containsSessionRejectionSentinel;
+
 /// Upper bound for a single backend request made while an app starts
 /// (session restore, OAuth exchange, initial data load) or while the
 /// backend-unavailable banner retries that work.
@@ -125,3 +127,16 @@ Future<T> runWithStartupBudget<T>(
 /// outside one.
 StartupRequestBudget? get currentStartupBudget =>
     Zone.current[_budgetZoneKey] as StartupRequestBudget?;
+
+/// An unawaited task inherits the bootstrap zone unless explicitly detached.
+Future<T> runOutsideStartupBudget<T>(Future<T> Function() body) =>
+    runZoned(body, zoneValues: {_budgetZoneKey: null});
+
+/// Used only when validating the current session, never to decide whether
+/// a user who was denied access to a particular note should be logged out.
+bool isSessionRejected(Object error) {
+  final text = error.toString().replaceFirst('Exception: ', '');
+  return containsSessionRejectionSentinel(text) ||
+      text.startsWith('Request forbidden: Backend.Auth/') ||
+      RegExp(r'\bHTTP (401|403)\b', caseSensitive: false).hasMatch(text);
+}
