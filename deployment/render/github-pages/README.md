@@ -1,25 +1,13 @@
-# GitHub Pages frontend deployment
+# GitHub Pages
 
-This project deploys the three frontend apps to GitHub Pages from one workflow.
+Use [stable promotion](../../../docs/deployment/release.md). Jenkins builds
+the apps and docs together. The `.github/workflows/pages.yml` workflow
+checks the published tag, digest and commit before deploying those bytes.
 
-## Workflow
-- `.github/workflows/frontend-pages.yml`
+Select **GitHub Actions** in Pages settings and allow the approved version
+tag in the `github-pages` environment. No Pages branch push is required.
+The workflow declares the permissions it needs.
 
-## Required repository secrets or variables
-- `FRONTEND_API_BASE_URL` = `https://notechondria.trance-0.com/api/v1`
-- `FRONTEND_BACKEND_ORIGIN` = `https://notechondria.trance-0.com`
-
-## Required GitHub repository settings
-Merging workflow files alone may not be enough in the upstream repo. Check:
-
-1. **Actions enabled** for the repository
-2. **Workflow permissions** set to **Read and write permissions**
-3. **Pages enabled** and publishing from `gh-pages`
-4. If required by the repo policy, approve first-time workflows in the Actions UI
-
-## Notes
-- This is a GitHub **project site**, so each app must build with a repo-prefixed base href:
-  - `/Notechondria/editor/`
-  - `/Notechondria/planner/`
-  - `/Notechondria/portal/`
-- Builds use `--no-web-resources-cdn` so runtime assets are bundled locally.
+The project site serves `/Notechondria/editor/`, `/Notechondria/planner/`,
+`/Notechondria/portal/` and `/Notechondria/docs/`. Confirm the deployed SHA
+and version at [release.json](https://trance-0.github.io/Notechondria/release.json).

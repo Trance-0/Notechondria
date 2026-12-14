@@ -1,0 +1,49 @@
+name: Stable Pages
+on:
+  workflow_dispatch:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+  statuses: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: notechondria-pages
+  cancel-in-progress: false
+
+jobs:
+  pages:
+    if: ${{ !github.event.release.draft && !github.event.release.prerelease }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - name: Fetch the exact site verified by Jenkins
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease \
+            --jq '[.isDraft,.isPrerelease] | any' | grep -qx false
+          digest=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/status" \
+            --jq '.statuses[] | select(.context=="jenkins/notechondria" and .state=="success") | .description | split(" ") | last')
+          [[ "$digest" =~ ^[a-f0-9]{64}$ ]]
+          file="notechondria-pages-$TAG.tar.gz"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "$file"
+          echo "$digest  $file" | sha256sum -c -
+          mkdir site
+          tar xzf "$file" -C site
+          jq -e --arg sha "$GITHUB_SHA" --arg tag "$TAG" \
+            '.commit==$sha and ("v"+.version)==$tag' site/release.json
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+      - uses: actions/deploy-pages@v5
+        id: deploy

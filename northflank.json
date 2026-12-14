@@ -64,7 +64,7 @@
                   "vcsData": {
                     "projectType": "github",
                     "projectUrl": "https://github.com/Trance-0/Notechondria",
-                    "projectBranch": "codex"
+                    "projectBranch": "main"
                   },
                   "buildSettings": {
                     "dockerfile": {
@@ -112,7 +112,7 @@
                       }
                     }
                   ],
-                  "disabledCI": false,
+                  "disabledCI": true,
                   "buildConfiguration": {
                     "pathIgnoreRules": [
                       "frontend/**",
@@ -140,7 +140,7 @@
     "repoUrl": "https://github.com/Trance-0/Notechondria",
     "vcsService": "github",
     "accountLogin": "Trance-0",
-    "branch": "codex",
+    "branch": "main",
     "filePath": "/northflank.json"
   },
   "$schema": "https://api.northflank.com/v1/schemas/template"

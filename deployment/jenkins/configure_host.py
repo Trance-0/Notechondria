@@ -112,7 +112,7 @@ definition.setLightweight(false)
 job.setDefinition(definition)
 job.removeProperty(hudson.model.ParametersDefinitionProperty)
 job.addProperty(new PipelineTriggersJobProperty([new GitHubPushTrigger()]))
-job.setDescription('GitHub main via webhook. Local private env, sequential tests, database backup, full-stack deployment.')
+job.setDescription('GitHub main tests and candidate archives. Stable promotion uses notechondria-release.')
 job.save()
 marker.text = 'configured\\n'
 println('Jenkins.Install/bootstrap — authenticated Notechondria job configured')

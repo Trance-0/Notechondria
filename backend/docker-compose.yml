@@ -44,6 +44,7 @@ services:
     build:
       context: ..
       dockerfile: backend/Dockerfile
+      target: ${BACKEND_BUILD_TARGET:-builder}
       args:
         GIT_COMMIT: ${GIT_COMMIT:-}
         BUILD_TIME: ${BACKEND_BUILD_TIME:-}

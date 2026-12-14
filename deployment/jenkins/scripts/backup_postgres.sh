@@ -18,7 +18,11 @@ BACKUP_FILE="$BACKUP_DIR/notechondria_${TIMESTAMP}.sql"
 
 cd "$PROJECT_DIR/backend"
 
-docker compose --env-file "$ENV_PATH" up -d db
+# Back up the running database before Compose can recreate any service.
+if [[ -z "$(docker compose --env-file "$ENV_PATH" ps -q db)" ]]; then
+  echo 'Deployment blocked: Jenkins.Database/backup — the existing database must be running.' >&2
+  exit 1
+fi
 docker compose --env-file "$ENV_PATH" exec -T db sh -lc '
   deadline=$(( $(date +%s) + 120 ))
   until pg_isready -U "$POSTGRES_USER" -d "$POSTGRES_DB" >/dev/null 2>&1; do
@@ -38,4 +42,5 @@ fi
 
 docker compose --env-file "$ENV_PATH" exec -T db sh -lc 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -F p' > "$BACKUP_FILE"
 
+test -s "$BACKUP_FILE"
 echo "Backup created at $BACKUP_FILE"

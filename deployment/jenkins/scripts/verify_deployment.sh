@@ -30,6 +30,7 @@ for app in editor planner portal; do
 done
 python3 - "$PORT" "$ENV_FILE" <<'PY'
 import json
+import os
 import sys
 import urllib.request
 from pathlib import Path
@@ -41,9 +42,17 @@ with urllib.request.urlopen(base + 'handshake/', timeout=10) as response:
     handshake = json.load(response)
 if not isinstance(handshake, dict):
     raise SystemExit('Deployment unverified: Jenkins.Deploy/handshake — API returned a non-object response')
+build = handshake.get("build", {})
+expected = Path("VERSION").read_text().strip()
+if handshake.get("version") != expected or build.get("commit") != os.environ["GIT_COMMIT"]:
+    raise SystemExit("Deployment unverified: Jenkins.Deploy/handshake — unexpected version or commit")
+print("Verified backend", expected, build["commit"])
 with urllib.request.urlopen(base + 'auth/casdoor/config/', timeout=10) as response:
     config = json.load(response)
 if values.get('CASDOOR_CLIENT_ID') and not config.get('configured'):
     raise SystemExit('SSO unavailable: Jenkins.Deploy/casdoor — env contains a client ID but backend reports unconfigured')
 print('Integration configuration verified: Jenkins.Deploy/casdoor — backend configuration matches deployment env')
 PY
+
+timeout 6m docker buildx build --progress=plain --load --target chromium -t notechondria-chromium:1 frontend
+bash deployment/jenkins/scripts/probe_web.sh --base "http://127.0.0.1:$PORT"

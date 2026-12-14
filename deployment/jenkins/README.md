@@ -1,9 +1,11 @@
-# Jenkins full-stack deployment
+# Jenkins verification and deployment
 
-The local Docker Jenkins controller builds **GitHub `main`**, triggered by
-GitHub push webhooks. It reads `Jenkinsfile` from the remote repository.
-Deployment secrets stay on the local build agent. Local checkout files are
-not used as pipeline source.
+On `spark-e004`, the Docker controller checks pushes to the existing `main`. The
+separate systemd controller handles preflight checks and approved releases.
+All test suites run on Jenkins. GitHub Actions handles native packaging and
+publishes the Pages archive built by Jenkins. Follow the
+[release process](../../docs/deployment/release.md) before pushing a
+version that might reach a public builder.
 
 ## Current host
 
@@ -16,9 +18,14 @@ not used as pipeline source.
 - Trigger: **GitHub hook trigger for GITScm polling**.
 - Webhook receiver: `https://jenkins.trance-0.com/github-webhook/`.
 
-A separate systemd controller runs at http://127.0.0.1:8080/. Its login,
-configuration, and build history are independent. The Docker controller at
-:8081 is the webhook deployment target documented here.
+The systemd controller on http://127.0.0.1:8080/ has separate permissions
+and history. Its manual jobs use the checked-in scripts as their Pipeline
+definitions. Update these definitions when the files change.
+
+| Job | Pipeline | Input and effect |
+| --- | --- | --- |
+| `notechondria-verify` | `Verify.Jenkinsfile` | Staged Git archive and checksum in `/home/motuariki/Documents/DockerVolumes/jenkins/notechondria-verify/`. Checks the commit and archives results without deployment. |
+| `notechondria-release` | `Release.Jenkinsfile` | Approved stable `RELEASE_TAG` and its full `RELEASE_COMMIT`. Validates and deploys that release. |
 
 ## Environment configuration
 
@@ -27,9 +34,9 @@ it is ignored by Git and mode 0600. Its Casdoor and GitHub sync settings
 reference `prod.env`, while PostgreSQL credentials match the existing local
 cluster. Never commit either private env file.
 
-The active agent reads
+Only the release pipeline reads
 `/home/motuariki/Documents/DockerVolumes/notechondria/secrets/deploy.env`,
-mounted at the same path inside `jenkins-local-docker`. Update it from the
+on the local host. Update it from the
 private reference:
 
 ```bash
@@ -60,19 +67,20 @@ callback origins registered with the identity provider; GitHub installation
 and push authorization are per-user. Neither browser authorization flow was
 verified by the deployment health checks.
 
-## Deployment sequence
+## Verification and promotion
 
-1. Jenkins loads Jenkinsfile from GitHub main; checkout in the build workspace
-   fetches the remote source. The Git commit is recorded in build provenance.
-2. Prepare the private environment and the capped Buildx worker.
-3. Run 281 backend tests, each app's smoke suite, and shared local-folder tests.
-4. Back up PostgreSQL outside the workspace at
-   `/home/motuariki/Documents/DockerVolumes/notechondria/backups/`, visible
-   at the same path inside the build agent.
-5. Deploy Django, PostgreSQL and backend nginx; build and deploy editor,
-   planner and portal sequentially; refresh the gateway.
-6. Require success from `/api/v1/handshake/`, all three app routes, compiled
-   JS/CanvasKit assets, and configured Casdoor when credentials are provided.
+1. The preflight and webhook jobs run the same isolated backend, CLI,
+   release, Flutter, browser storage and mobile/desktop browser checks.
+   They archive the wheel, sdist, starter course, website, screenshots and
+   release fingerprints. Neither job starts a production service.
+2. The manual release job fetches the exact tag. It requires a published
+   stable release, a matching checkout and verified checksums before
+   reading the private environment.
+3. It prepares storage and backs up PostgreSQL outside the workspace at
+   `/home/motuariki/Documents/DockerVolumes/notechondria/backups/`.
+4. It deploys the backend and three apps sequentially, refreshes the
+   gateway and checks the API, compiled apps, configured identity provider
+   and browser startup.
 
 The stack is available at http://localhost:9060/portal/, `/editor/`, and
 `/planner/`, with the API under `/api/v1/`. All three apps embed the repository
@@ -107,7 +115,7 @@ python3 deployment/jenkins/configure_docker_job.py
 unset JENKINS_PASSWORD
 ```
 
-Make code changes, commit, and push to GitHub main. Verify the new Jenkins
+After stable promotion, fast-forward GitHub main to the verified commit. Verify the new Jenkins
 build says **Started by GitHub push**, checks out the pushed SHA, and finishes
 successfully. **Build Now** can retry the remote checkout; it also uses GitHub
 main. There is no local source override.

@@ -83,8 +83,7 @@ def main():
             if item.text == 'LOCAL_SOURCE_DIR':
                 tracker.remove(item)
     root.find('description').text = (
-        'GitHub main via webhook → tests → database backup → full-stack deployment. '
-        'Private deployment env remains on local-docker.')
+        'GitHub main tests and candidate archives. Stable promotion uses notechondria-release.')
     request('job/notechondria/config.xml', ET.tostring(root), 'application/xml')
     installed = ET.fromstring(request('job/notechondria/config.xml'))
     assert installed.find('definition').get('class').endswith('CpsScmFlowDefinition')

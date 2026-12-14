@@ -13,10 +13,6 @@ fi
 
 cd "$PROJECT_DIR/backend"
 
-get_auto_reinit() {
-  awk -F= '$1=="DB_AUTO_REINIT_IF_MISMATCH" {print $2}' "$ENV_PATH" | tail -n 1
-}
-
 wait_for_db() {
   local start_time
   start_time=$(date +%s)
@@ -51,30 +47,5 @@ if db_auth_works; then
   exit 0
 fi
 
-if [[ "$(get_auto_reinit)" == "True" ]]; then
-  echo "Configured database credentials do not match the existing cluster. Reinitializing postgres volume because DB_AUTO_REINIT_IF_MISMATCH=True."
-  docker compose --env-file "$ENV_PATH" down --remove-orphans || true
-  docker volume rm notechondria_postgres-data || true
-
-  if ! wait_for_db; then
-    docker compose --env-file "$ENV_PATH" logs --tail=200 db || true
-    exit 1
-  fi
-
-  if db_auth_works; then
-    echo "Database was reinitialized and is now reachable."
-    exit 0
-  fi
-fi
-
-cat <<EOF
-Database credentials do not match the existing postgres cluster.
-
-This repository uses a persistent Docker volume for postgres. The current volume was initialized with different credentials or role names.
-
-Options:
-1. Update Jenkins Environment Injector properties to match the existing database role/password/database.
-2. For disposable environments, set DB_AUTO_REINIT_IF_MISMATCH=True to recreate the postgres volume automatically.
-3. Manually remove the docker volume notechondria_postgres-data and rerun the pipeline.
-EOF
+echo "Deployment blocked: Jenkins.Database/auth — restore credentials matching the persistent PostgreSQL cluster." >&2
 exit 1

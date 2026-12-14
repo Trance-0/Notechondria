@@ -80,3 +80,11 @@ RUN mkdir -p ${APP_HOME}/logs
 EXPOSE 8000
 
 ENTRYPOINT ["/entrypoint.sh"]
+
+# The builder is used only for isolated Jenkins tests and local Compose.
+COPY deployment/jenkins/scripts/verify_release.py /home/verify_release.py
+RUN python /home/verify_release.py --hash > /home/SOURCE_SHA256
+
+# Refuse automatic cloud deployment of an unverified main push.
+FROM builder AS stable
+RUN python /home/verify_release.py --stamp

@@ -16,6 +16,7 @@ services:
     build:
       context: .
       dockerfile: backend/Dockerfile
+      target: builder
     environment:
       POSTGRE_USERNAME: ${POSTGRE_USERNAME:-postgres}
       POSTGRE_PASSWORD: ${POSTGRE_PASSWORD:-postgres}

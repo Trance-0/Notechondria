@@ -10,4 +10,8 @@ AGENTS.md/
 **/.dart_tool
 **/build
 **/__pycache__
+site
+artifacts
+verification
+source.tar.gz
 logs
