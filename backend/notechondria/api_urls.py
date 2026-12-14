@@ -45,6 +45,7 @@ from notes.api import (
 from notes.api_courses import (
     CourseDetailApiView,
     CourseGitBindingApiView,
+    CourseExportApiView,
     CourseGitImportApiView,
     CourseGitSyncApiView,
     CourseListApiView,
@@ -105,6 +106,7 @@ urlpatterns = [
     path("courses/", CourseListApiView.as_view(), name="course-list"),
     path("courses/reorder/", CourseReorderApiView.as_view(), name="course-reorder"),
     path("courses/<int:course_id>/", CourseDetailApiView.as_view(), name="course-detail"),
+    path("courses/<int:course_id>/export/", CourseExportApiView.as_view(), name="course-export"),
     path("courses/<int:course_id>/git/", CourseGitBindingApiView.as_view(), name="course-git-binding"),
     path("courses/<int:course_id>/git/import/", CourseGitImportApiView.as_view(), name="course-git-import"),
     path("courses/<int:course_id>/git/sync/", CourseGitSyncApiView.as_view(), name="course-git-sync"),

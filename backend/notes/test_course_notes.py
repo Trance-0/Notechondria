@@ -146,7 +146,7 @@ class ImportedNoteOrderAndBindPendingTests(TestCase):
             git_repo="octo/docs", git_branch="main",
         )
         GithubIntegration.objects.create(
-            creator=self.creator, installation_id="inst-ord",
+            creator=self.creator, installation_id="inst-ord", installation_verified=True,
         )
         # Two modules; frontmatter `order` fixes the within-module order.
         files = {
@@ -157,7 +157,8 @@ class ImportedNoteOrderAndBindPendingTests(TestCase):
         cfg = "preset: vitepress\ncontent:\n  module_depth: 1\n"
         with patch.object(git_service, "fetch_course_repo",
                           return_value=(cfg, files, list(files))):
-            git_service.import_course_from_repo(course)
+            preview = git_service.import_course_from_repo(course, preview=True)
+            git_service.import_course_from_repo(course, revision=preview["revision"])
 
         orders = list(
             Note.objects.filter(course_id=course)

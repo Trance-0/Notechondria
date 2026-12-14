@@ -1,16 +1,6 @@
-"""Push every existing Notechondria ``User`` (and its ``Creator``
-profile + any linked ``SocialAccount`` rows) into the configured
-Casdoor instance, then stamp ``Creator.casdoor_sub`` so the next
-JWT-validated request through
-``creators.casdoor_auth.CasdoorJWTAuthentication`` takes the fast
-``Creator.casdoor_sub == claims['id']`` path.
-
-This is the one-time cutover step from
-``docs/integrations/casdoor-migration.md``: phase 4 (cutover) is now
-unblocked because phase 1-3 (auth class, Flutter SDK leg, bind/unlink
-endpoints) all shipped between 0.1.96 and 0.1.99. Running this
-command is what flips a deployment from "Casdoor optional" to
-"Casdoor only" for the existing user base.
+"""Copy existing Django user profiles to the configured Casdoor instance
+and store each subject on Creator. Provider links are managed in Casdoor.
+The local password fallback remains available for existing accounts.
 
 Behaviour:
 
@@ -28,20 +18,11 @@ Behaviour:
   forward motion on a multi-thousand-user run; AGENTS.md §1.4 says
   any process that may run longer than 1 minute must show progress
   more often than once every 5 minutes.
-* **Provider linkage.** When a user has a ``SocialAccount`` for
-  Google or GitHub, that ``provider_uid`` is written to the matching
-  field on the Casdoor user (``user.google``, ``user.github``) so
-  Casdoor's own provider flow recognises the existing identity on
-  the next sign-in. Users land on the same account without an
-  explicit "link this provider" step.
 * **Password handling.** Local Django password hashes can't be
   imported one-for-one (Casdoor uses different hashing schemes per
   application); the command sets a long random password on each
   Casdoor user and tells the operator to instruct users to use the
-  "Forgot password?" link on the Casdoor login page once. Existing
-  legacy logins through Notechondria's email/password fallback keep
-  working until the operator removes the legacy view, so this is a
-  gradual handoff.
+  "Forgot password?" link on the Casdoor login page once.
 
 Usage:
 
@@ -350,12 +331,13 @@ class Command(BaseCommand):
 
         email = (user.email or "").strip().lower()
         username = user.username.strip()
+        display_name = creator.display_name or username
 
         if dry_run:
             password_origin = "env" if password and len(password) < 40 else "random"
             self.stdout.write(
                 f"   would upsert username={username!r} email={email!r} "
-                f"display_name={(creator.username or username)!r} "
+                f"display_name={display_name!r} "
                 f"password={password_origin}"
             )
             # Use the Notechondria pk as the dry-run "sub" so the log
@@ -379,27 +361,15 @@ class Command(BaseCommand):
         cu = CasdoorUser()
         cu.owner = settings.CASDOOR_ORG_NAME
         cu.name = username
-        cu.displayName = (creator.username or username) or username
+        cu.displayName = display_name
         cu.email = email
         cu.emailVerified = bool(email)
-        cu.avatar = (
-            creator.avatar.url
-            if getattr(creator, "avatar", None) and getattr(creator.avatar, "url", "")
-            else ""
-        )
+        cu.avatar = creator.avatar_url
         cu.signupApplication = settings.CASDOOR_APP_NAME
         cu.firstName = (user.first_name or "")[:30]
         cu.lastName = (user.last_name or "")[:150]
         if user.is_superuser:
             cu.isAdmin = True
-
-        # 0.1.119: SocialAccount-backed provider pre-population is
-        # gone along with the model. The migration command now only
-        # ports the legacy email + password hash; provider linkage
-        # (google / github) is set up directly on the Casdoor side
-        # via the Application's Providers tab. Re-running this
-        # command on a database where SocialAccount has already been
-        # dropped (post-migration 0033) is the supported path.
 
         if existing_id:
             # Update path — preserve the existing Casdoor sub. The
@@ -435,6 +405,4 @@ class Command(BaseCommand):
 
         # Fallback: if we can't read the sub back, use the username
         # as the sub (Casdoor accepts username as a JWT id claim too).
-        # The next sign-in will correct the stamp via
-        # _resolve_user's email-fallback path.
         return username

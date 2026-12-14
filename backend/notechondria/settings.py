@@ -289,17 +289,9 @@ REST_FRAMEWORK = {
         # Bearer ntc_...``). Listed first so MCP traffic resolves
         # without ever consulting the Casdoor JWT path.
         "creators.authentication.ApiKeyAuthentication",
-        # Casdoor JWTs are the only user-facing credential as of 0.1.106
-        # (post invitation/verification/session cleanup). The class is
-        # a no-op when CASDOOR_* env vars are unset; otherwise it
-        # validates Bearer JWTs against the configured Casdoor app.
-        # Bearer headers starting with `ntc_` are handed back to
-        # ApiKeyAuthentication explicitly inside the class.
-        # See docs/integrations/casdoor-migration.md.
+        # Casdoor handles SSO. The local password fallback issues a
+        # separate DRF token that works during an identity provider outage.
         "creators.casdoor_auth.CasdoorJWTAuthentication",
-        # DRF's stock TokenAuthentication is kept for the auth-token
-        # rows in `authtoken_token` that still back a few internal
-        # tooling paths (admin scripts, MCP rotate tests).
         "rest_framework.authentication.TokenAuthentication",
     ],
     "DEFAULT_PERMISSION_CLASSES": [
@@ -450,12 +442,6 @@ FILE_UPLOAD_MAX_MEMORY_SIZE = 20 * 1024 * 1024
 # Offline development tag
 OFFLINE = False
 
-# login url
-
-LOGIN_URL="/creators/login"
-
-# LOGIN_REDIRECT_URL="/creators/profile"
-
 # Experimental: GitHub App used for the per-user data-sync feature.
 # Unrelated to authentication — Casdoor is the only third-party sign-in
 # surface. The data-sync flow installs a GitHub App into the user's
@@ -467,13 +453,8 @@ GITHUB_DATA_SYNC_APP_CLIENT_SECRET = os.getenv("GITHUB_DATA_SYNC_APP_CLIENT_SECR
 GITHUB_DATA_SYNC_APP_PRIVATE_KEY = os.getenv("GITHUB_DATA_SYNC_APP_PRIVATE_KEY", "")
 GITHUB_DATA_SYNC_APP_INSTALL_URL = os.getenv("GITHUB_DATA_SYNC_APP_INSTALL_URL", "")
 
-# Casdoor (https://casdoor.org). Phase 2 of the auth migration plan
-# — see docs/integrations/casdoor-migration.md. When CASDOOR_ENDPOINT
-# is empty, the JWT-validating authentication class is a no-op and
-# the exchange endpoint returns 503; existing MultiSessionAuthentication
-# + LoginApiView paths keep working unchanged. Set the values below
-# to flip on shadow mode; cutover happens in a future round once the
-# Flutter SDK leg lands.
+# See docs/integrations/casdoor-setup.md. An unconfigured exchange
+# returns 503. Existing accounts retain local password sign-in.
 CASDOOR_ENDPOINT = os.getenv("CASDOOR_ENDPOINT", "").rstrip("/")
 CASDOOR_CLIENT_ID = os.getenv("CASDOOR_CLIENT_ID", "")
 CASDOOR_CLIENT_SECRET = os.getenv("CASDOOR_CLIENT_SECRET", "")

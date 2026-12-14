@@ -10,5 +10,4 @@ urlpatterns = [
     path('search/', views.about, name='search'),
     path('notes/', include(('notes.urls', 'notes'), namespace='notes')),
     path('gptutils/', include(('gptutils.urls', 'recipes'), namespace='gptutils')),
-    path('creators/', include(('creators.urls', 'creators'), namespace='creators')),
 ]

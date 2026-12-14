@@ -20,7 +20,9 @@ logger = logging.getLogger(__name__)
 CALENDAR_RANGE_DAYS = {3, 7, 30}
 DEFAULT_CALENDAR_RANGE_DAYS = 7
 
+from courses.course_repo import valid_branch, valid_course_repo
 from courses.models import Course, CourseOperationLog, CourseOperationTypeChoices
+from creators.models import GithubIntegration
 from .calendar_fetch import fetch_calendar_text
 from planner.models import (
     CalendarFeed,
@@ -55,6 +57,15 @@ def unique_note_name(course, base: str, *, exclude_pk=None) -> str:
         candidate = f"{base_slug[:150 - len(suffix)]}{suffix}"
         counter += 1
     return candidate
+
+
+def assign_note_course(note: Note, course) -> None:
+    """Repository paths belong to a course, even when another repo uses the same filenames."""
+    if note.course_id_id != getattr(course, "pk", None):
+        note.git_path = None
+        if course and note.name:
+            note.name = unique_note_name(course, note.name, exclude_pk=note.pk)
+    note.course_id = course
 
 
 def ensure_note_name(note: Note) -> str:
@@ -582,8 +593,6 @@ def summarize_calendar_feed(feed, limit=25):
 # Course ↔ GitHub binding (shared by the REST view and the MCP tools).
 # ---------------------------------------------------------------------------
 
-GIT_REPO_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?/[A-Za-z0-9._-]+$")
-
 # Distinguishes "caller did not pass this field" from "caller passed None".
 _UNSET = object()
 
@@ -632,20 +641,28 @@ def apply_course_git_binding(
     sync_enabled=_UNSET,
     sync_timeout_minutes=_UNSET,
 ):
-    """Bind / re-point / tune a course's GitHub repo. Only passed fields
-    change. Setting a repo arms the lazy-sync debounce and clears any stale
-    error; clearing it disables sync. Writes a GIT_BIND log row and returns
-    the fresh payload. Raises CourseGitError on a malformed repo name."""
+    """Bind or tune a course repo. Writes are opt-in per destination."""
+    # Serialize simultaneous bindings to different courses of the same owner.
+    type(creator).objects.select_for_update().get(pk=creator.pk)
+    course = Course.objects.select_for_update().filter(pk=course.pk, creator_id=creator).first()
+    if course is None:
+        raise CourseGitError(
+            "Cannot link repository: Backend.Courses.Git/bind — course ownership changed."
+        )
+    previous = ((course.git_repo or "").lower(), course.git_branch or "main")
     was_bound = bool(course.git_repo)
     if repo is not _UNSET:
         cleaned = (repo or "").strip()
-        if cleaned and not GIT_REPO_RE.match(cleaned):
+        if cleaned and not valid_course_repo(cleaned):
             raise CourseGitError(
-                "repo must be a GitHub full name in 'owner/name' form."
+                "Cannot link repository: Backend.Courses.Git/bind — expected 'owner/name'."
             )
         if cleaned:
-            # Serialize changes per owner, including two simultaneous bindings.
-            type(creator).objects.select_for_update().get(pk=creator.pk)
+            if GithubIntegration.objects.filter(creator=creator, repo_full_name__iexact=cleaned).exists():
+                raise CourseGitError(
+                    "Cannot link repository: Backend.Courses.Git/bind — "
+                    "choose a separate repository for the account backup."
+                )
             if Course.objects.filter(
                 creator_id=creator, git_repo__iexact=cleaned,
             ).exclude(pk=course.pk).exists():
@@ -654,10 +671,20 @@ def apply_course_git_binding(
                     "the repository is already linked to another course."
                 )
         course.git_repo = cleaned or None
+        if previous[0] != cleaned.lower() and branch is _UNSET:
+            course.git_branch = "main"
     if branch is not _UNSET:
-        course.git_branch = (branch or "").strip() or "main"
+        target = (branch or "").strip() or "main"
+        if not valid_branch(target):
+            raise CourseGitError(
+                "Cannot link repository: Backend.Courses.Git/bind — invalid branch name."
+            )
+        course.git_branch = target
+    if previous != ((course.git_repo or "").lower(), course.git_branch or "main"):
+        course.git_sync_enabled = False
+        course.git_pending_since = course.git_last_synced_at = course.git_last_sync_error = None
     if sync_enabled is not _UNSET:
-        course.git_sync_enabled = bool(sync_enabled)
+        course.git_sync_enabled = sync_enabled is True
     if sync_timeout_minutes is not _UNSET:
         minutes = int(sync_timeout_minutes)
         if minutes < 1 or minutes > 1440:
@@ -704,6 +731,7 @@ def unlink_course_git(creator, course):
     course.git_repo = None
     course.git_sync_enabled = False
     course.git_pending_since = None
+    course.git_last_synced_at = None
     course.git_last_sync_error = None
     course.save()
     _log_course_git(

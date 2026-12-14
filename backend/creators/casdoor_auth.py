@@ -1,27 +1,9 @@
 """Casdoor JWT authentication for DRF.
 
-Phase 2 of the Casdoor migration plan documented in
-``docs/integrations/casdoor-migration.md``. Sits alongside
-``creators.authentication.MultiSessionAuthentication`` in
-``DEFAULT_AUTHENTICATION_CLASSES`` so existing legacy-token requests
-keep working unchanged. The class is a no-op when ``CASDOOR_*``
-settings are unset — fail open, return ``None``, let the next class
-in the list decide.
-
-Wire shape:
-
-- Header: ``Authorization: Bearer <casdoor-jwt>``.
-- The JWT is verified against ``settings.CASDOOR_CERTIFICATE`` (RS256)
-  and the ``aud`` claim must match ``settings.CASDOOR_CLIENT_ID``.
-- On first successful verification, the matching Django ``User`` is
-  found by Casdoor's ``id`` (stored on ``Creator.casdoor_sub``);
-  if no Creator carries the sub yet, fall back to the e-mail claim
-  to let an existing legacy account adopt the link automatically.
-- A new user is auto-provisioned when neither path finds a match,
-  mirroring the email-verify seeding flow in ``creators.api``.
-
-Errors keep the AGENTS.md §1.8 shape (consequence + module/process +
-cause) so the auth-failure SnackBar copy stays diagnosable.
+Verify a Bearer JWT against the configured Casdoor application and
+look up an existing subject link. Unknown identities must complete a
+link challenge through the exchange endpoint. The API key and local
+password token authenticators handle their own credentials.
 """
 
 from __future__ import annotations
@@ -356,14 +338,6 @@ def _resolve_existing_user(claims: dict) -> Optional[User]:
     return None
 
 
-# Backwards-compat alias kept so older callers (e.g.
-# `CasdoorExchangeApiView` between 0.1.96 and 0.1.117) that still
-# import `_resolve_user` resolve to the new fast-path-only helper.
-# The auto-provision side of the original 0.1.96 implementation
-# now lives in `CasdoorLinkCreateApiView`.
-_resolve_user = _resolve_existing_user
-
-
 class CasdoorJWTAuthentication(BaseAuthentication):
     """Validate a ``Bearer <casdoor-jwt>`` Authorization header against
     the configured Casdoor instance. Returns ``None`` (silently)
@@ -440,7 +414,7 @@ class CasdoorJWTAuthentication(BaseAuthentication):
                 "your account to an allowed group on the Casdoor side."
             )
 
-        user = _resolve_user(claims)
+        user = _resolve_existing_user(claims)
         if user is None:
             raise AuthenticationFailed(
                 "Cannot sign in: "

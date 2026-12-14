@@ -12,9 +12,8 @@ Why this exists:
 * DRF's permission classes (`IsAuthenticated`, `IsAdminUser`, …)
   raise ``NotAuthenticated`` / ``PermissionDenied`` with very terse
   messages ("Authentication credentials were not provided.",
-  "Invalid token."). We enrich the log with the request path, the
-  configured auth classes, the bearer-token prefix (safe to log, 8
-  chars), and the DRF detail string.
+  "Invalid token."). We include the request method,
+  path and DRF detail. Query strings and credentials stay out of logs.
 
 Message shape follows AGENTS.md §1.7 everywhere:
 
@@ -39,26 +38,11 @@ from rest_framework.views import exception_handler as drf_default_handler
 logger = logging.getLogger("notechondria.auth")
 
 
-def _auth_prefix(request) -> str:
-    """Return the first 8 chars of the bearer token if present, so
-    the log can point at which API key was rejected without leaking
-    the full secret. Returns `"<none>"` when no Authorization header
-    is supplied."""
-    header = request.META.get("HTTP_AUTHORIZATION", "") if request else ""
-    if not header:
-        return "<none>"
-    # Header shape: "Token <hex>" or "Bearer <hex>".
-    parts = header.split(None, 1)
-    if len(parts) != 2 or not parts[1]:
-        return "<malformed>"
-    return parts[1][:8] + "…"
-
-
 def _path(request) -> str:
     if not request:
         return "<no-request>"
     try:
-        return f"{request.method} {request.get_full_path()}"
+        return f"{request.method} {request.path}"
     except Exception:
         return "<unreachable>"
 
@@ -72,25 +56,22 @@ def handle(exc, context):
     if isinstance(exc, NotAuthenticated):
         logger.info(
             "Request rejected: Backend.Auth/permission_check \u2014 "
-            "401 on %s (token=%s, cause: %s)",
+            "401 on %s (cause: %s)",
             _path(request),
-            _auth_prefix(request),
             getattr(exc, "detail", exc) or "missing credentials",
         )
     elif isinstance(exc, AuthenticationFailed):
         logger.info(
             "Request rejected: Backend.Auth/token_check \u2014 "
-            "401 on %s (token=%s, cause: %s)",
+            "401 on %s (cause: %s)",
             _path(request),
-            _auth_prefix(request),
             getattr(exc, "detail", exc) or "invalid credentials",
         )
     elif isinstance(exc, PermissionDenied):
         logger.info(
             "Request rejected: Backend.Auth/permission_check \u2014 "
-            "403 on %s (token=%s, cause: %s)",
+            "403 on %s (cause: %s)",
             _path(request),
-            _auth_prefix(request),
             getattr(exc, "detail", exc) or "insufficient permissions",
         )
     # Everything else (ValidationError, NotFound, ParseError, 5xx) is

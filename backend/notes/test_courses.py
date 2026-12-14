@@ -284,20 +284,22 @@ class CourseApiTests(CourseApiTestCase):
             git_repo='octo/docs', git_branch='main',
         )
         GithubIntegration.objects.create(
-            creator=self.creator, installation_id='inst-1',
+            creator=self.creator, installation_id='inst-1', installation_verified=True,
         )
         files = {
             'docs/cv/index.md': '---\ntitle: Computer Vision\nsidebar_position: 1\n---\n# CV\nintro',
             'docs/cv/features.md': '# Features\nbody',
             'docs/.vitepress/config.mts': 'export default {}',  # ignored
         }
-        fake = (None, files, list(files))
-        with patch('courses.git_service.fetch_course_repo', return_value=fake):
-            resp = self.client.post(
-                f'/api/v1/courses/{course.id}/git/import/',
-                data=json.dumps({}), content_type='application/json',
-                **self._auth_headers(),
-            )
+        url = f'/api/v1/courses/{course.id}/git/import/'
+        with patch('courses.git_service.fetch_course_repo', return_value=(None, files, list(files))):
+            missing = self.client.post(url, {}, content_type='application/json', **self._auth_headers())
+            self.assertEqual(missing.status_code, 400)
+            self.assertIn('revision', missing.json()['detail'])
+            preview = self.client.get(url, **self._auth_headers()).json()
+            self.assertFalse(course.notes.exists())
+            resp = self.client.post(url, {'revision': preview['revision']},
+                                    content_type='application/json', **self._auth_headers())
         self.assertEqual(resp.status_code, 200, resp.content)
         summary = resp.json()
         self.assertEqual(summary['created'], 2)
@@ -316,11 +318,9 @@ class CourseApiTests(CourseApiTestCase):
         files['docs/cv/features.md'] = '# Features\nEDITED body'
         with patch('courses.git_service.fetch_course_repo',
                    return_value=(None, files, list(files))):
-            resp2 = self.client.post(
-                f'/api/v1/courses/{course.id}/git/import/',
-                data=json.dumps({}), content_type='application/json',
-                **self._auth_headers(),
-            )
+            preview = self.client.get(url, **self._auth_headers()).json()
+            resp2 = self.client.post(url, {'revision': preview['revision']},
+                                     content_type='application/json', **self._auth_headers())
         self.assertEqual(resp2.status_code, 200)
         self.assertEqual(resp2.json()['created'], 0)
         self.assertEqual(resp2.json()['updated'], 1)
@@ -337,7 +337,7 @@ class CourseApiTests(CourseApiTestCase):
             git_pending_since=timezone.now(),
         )
         GithubIntegration.objects.create(
-            creator=self.creator, installation_id='inst-sync',
+            creator=self.creator, installation_id='inst-sync', installation_verified=True,
         )
         Note.objects.create(
             creator_id=self.creator, course_id=course,
@@ -350,12 +350,13 @@ class CourseApiTests(CourseApiTestCase):
         self.assertIn('docs/cv/filters.md', files)
         self.assertIn('sidebar_position: 2', files['docs/cv/filters.md'])
 
+        url = f'/api/v1/courses/{course.id}/git/sync/'
         with patch.object(git_service, '_commit_files', return_value='sha123') as m:
-            resp = self.client.post(
-                f'/api/v1/courses/{course.id}/git/sync/',
-                data=json.dumps({}), content_type='application/json',
-                **self._auth_headers(),
-            )
+            Course.objects.filter(pk=course.id).update(git_sync_enabled=False)
+            self.assertEqual(self.client.post(url, **self._auth_headers()).status_code, 400)
+            m.assert_not_called()
+            Course.objects.filter(pk=course.id).update(git_sync_enabled=True)
+            resp = self.client.post(url, **self._auth_headers())
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(resp.json()['files'], 1)
         m.assert_called_once()
@@ -401,7 +402,7 @@ class CourseApiTests(CourseApiTestCase):
             git_pending_since=timezone.now() - timedelta(minutes=10),
         )
         GithubIntegration.objects.create(
-            creator=self.creator, installation_id='inst-flush',
+            creator=self.creator, installation_id='inst-flush', installation_verified=True,
         )
         Note.objects.create(
             creator_id=self.creator, course_id=course, sharing_id='flush-note',
@@ -425,7 +426,7 @@ class CourseApiTests(CourseApiTestCase):
             git_pending_since=timezone.now(),  # just armed, not due
         )
         GithubIntegration.objects.create(
-            creator=self.creator, installation_id='inst-fresh',
+            creator=self.creator, installation_id='inst-fresh', installation_verified=True,
         )
         with patch.object(git_service, '_commit_files', return_value='sha') as m:
             synced = git_service.flush_due_course_syncs(self.creator)
@@ -439,13 +440,9 @@ class CourseApiTests(CourseApiTestCase):
             creator_id=self.creator, slug='no-int-course', title='No Int',
             git_repo='octo/docs',
         )
-        with patch('courses.git_service.fetch_course_repo',
-                   return_value=(None, {}, [])):
-            resp = self.client.post(
-                f'/api/v1/courses/{course.id}/git/import/',
-                data=json.dumps({}), content_type='application/json',
-                **self._auth_headers(),
-            )
+        with patch('courses.git_service.fetch_course_repo') as fetch:
+            resp = self.client.get(f'/api/v1/courses/{course.id}/git/import/', **self._auth_headers())
+            fetch.assert_not_called()
         self.assertEqual(resp.status_code, 400)
         self.assertIn('GitHub', resp.json()['detail'])
 
@@ -822,7 +819,7 @@ class CourseHueAndModuleTests(TestCase):
             git_repo="octo/docs", git_branch="main",
         )
         GithubIntegration.objects.create(
-            creator=self.creator, installation_id="inst-mod",
+            creator=self.creator, installation_id="inst-mod", installation_verified=True,
         )
         files = {
             "docs/cv/index.md": "---\ntitle: CV\n---\n# CV\n",
@@ -834,7 +831,8 @@ class CourseHueAndModuleTests(TestCase):
             git_service, "fetch_course_repo",
             return_value=(cfg, files, list(files)),
         ):
-            git_service.import_course_from_repo(course)
+            preview = git_service.import_course_from_repo(course, preview=True)
+            git_service.import_course_from_repo(course, revision=preview["revision"])
         cv_notes = Note.objects.filter(course_id=course, module__icontains="CV")
         self.assertTrue(cv_notes.exists())
         # Every imported note carries a non-empty module label.

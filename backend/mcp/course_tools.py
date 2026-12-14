@@ -1,9 +1,8 @@
 from django.db import transaction
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
-from django.utils.text import slugify
 from courses.models import Course, CourseOperationTypeChoices, CourseSubscription
-from notes.models import Note
+from notes.api_common import CourseWriteSerializer, visible_course_notes
 from .protocol import register_tool
 
 from .tools import _course_payload, _note_payload
@@ -30,9 +29,7 @@ register_tool(
 def _get_course(user, creator, params):
     course = get_object_or_404(Course, pk=params["course_id"])
     payload = _course_payload(course)
-    notes = Note.objects.filter(
-        course_id=course, deleted_at__isnull=True,
-    ).select_related("creator_id__user_id").order_by("-last_edit")[:20]
+    notes = visible_course_notes(course, user).order_by("-last_edit")[:20]
     payload["notes"] = [_note_payload(n) for n in notes]
     return payload
 
@@ -52,35 +49,24 @@ register_tool(
 
 
 def _create_course(user, creator, params):
-    title = params.get("title", "").strip()
-    if not title:
-        raise ValueError("title is required")
-    # Generate unique slug.
-    base_slug = slugify(title) or "course"
-    slug = base_slug
-    counter = 1
-    while Course.objects.filter(slug=slug).exists():
-        slug = f"{base_slug}-{counter}"
-        counter += 1
-    course = Course.objects.create(
-        creator_id=creator,
-        slug=slug,
-        title=title,
-        description=params.get("description", ""),
-        icon=params.get("icon"),
-    )
-    return _course_payload(course)
+    serializer = CourseWriteSerializer(data=params)
+    serializer.is_valid(raise_exception=True)
+    if Course.objects.filter(creator_id=creator, title__iexact=serializer.validated_data["title"]).exists():
+        raise ValueError("Cannot create course: Backend.Mcp.Courses/create — title already in use.")
+    return _course_payload(serializer.save(creator_id=creator, client_course_id=None))
 
 
 register_tool(
     "create_course",
-    "Create a new course/category.",
+    "Create a course. Set from_template to add two starter notes. Course metadata is public.",
     {
         "type": "object",
         "properties": {
             "title": {"type": "string", "description": "Course title (max 120 chars)."},
             "description": {"type": "string"},
             "icon": {"type": ["integer", "null"], "description": "Material icon codepoint."},
+            "from_template": {"type": "boolean"},
+            "template_locale": {"type": "string", "enum": ["en", "zh"]},
         },
         "required": ["title"],
     },
@@ -168,17 +154,15 @@ def _set_course_git(user, creator, params):
 
 register_tool(
     "set_course_git",
-    "Bind (or re-point / tune) a course's GitHub repo, or unlink it. The "
-    "backend stays the source of truth; a bound course lazily "
-    "commits/pushes after `sync_timeout_minutes` of no edits. Pass "
-    "`unlink: true` to clear the binding. Owner-only.",
+    "Bind a dedicated course repository or pass unlink=true to disconnect. "
+    "Writes require sync_enabled=true, which also enables idle sync. Owner-only.",
     {
         "type": "object",
         "properties": {
             "course_id": {"type": "integer"},
             "repo": {"type": "string", "description": "GitHub full name 'owner/name'. Empty string clears the repo."},
             "branch": {"type": "string", "description": "Target branch (default 'main')."},
-            "sync_enabled": {"type": "boolean", "description": "Enable lazy commit/sync."},
+            "sync_enabled": {"type": "boolean", "description": "Enable manual and idle writes."},
             "sync_timeout_minutes": {"type": "integer", "description": "Idle minutes before an auto-sync fires (1-1440, default 5)."},
             "unlink": {"type": "boolean", "description": "If true, unlink the repo and disable sync (ignores the other fields)."},
         },
@@ -195,21 +179,22 @@ def _import_course_git(user, creator, params):
     if course.creator_id_id != creator.id:
         raise PermissionError("You can only import your own courses.")
     try:
-        return import_course_from_repo(course)
+        return import_course_from_repo(
+            course, preview="revision" not in params, revision=params.get("revision"),
+        )
     except CourseGitServiceError as exc:
         raise ValueError(str(exc)) from exc
 
 
 register_tool(
     "import_course_git",
-    "Pull the bound GitHub repo's markdown into this course's notes via "
-    "the course-repo adapter (idempotent — notes are matched by their "
-    "repo path). The course must be bound (see set_course_git) and the "
-    "owner must have the GitHub App installed. Owner-only.",
+    "Preview a bound course import. Review the counts, sections and warnings, "
+    "then call again with the returned revision to apply. Owner-only.",
     {
         "type": "object",
         "properties": {
             "course_id": {"type": "integer"},
+            "revision": {"type": "string", "description": "Omit for preview. Supply the reviewed revision to apply."},
         },
         "required": ["course_id"],
     },
@@ -231,10 +216,8 @@ def _sync_course_git(user, creator, params):
 
 register_tool(
     "sync_course_git",
-    "Push this course's notes to its bound GitHub repo now (markdown "
-    "only; each note's original frontmatter is preserved). The backend "
-    "is the source of truth. Course must be bound and the owner must "
-    "have the GitHub App installed. Owner-only.",
+    "Write mapped Markdown files permitted by the course configuration now. "
+    "Requires sync_enabled=true and a verified GitHub App installation. Owner-only.",
     {
         "type": "object",
         "properties": {
@@ -250,14 +233,12 @@ def _github_app_status(user, creator, params):
     from django.conf import settings
     from creators.models import GithubIntegration
 
-    integration = GithubIntegration.objects.filter(creator=creator).first()
-    install_url = settings.GITHUB_DATA_SYNC_APP_INSTALL_URL or ""
+    integration = GithubIntegration.objects.filter(creator=creator, installation_verified=True).first()
     app_name = settings.GITHUB_DATA_SYNC_APP_NAME or ""
     if integration is None:
-        return {"connected": False, "install_url": install_url, "app_name": app_name}
+        return {"connected": False, "app_name": app_name, "next_step": "Authorize the GitHub App in Notechondria Settings."}
     return {
         "connected": True,
-        "install_url": install_url,
         "app_name": app_name,
         "installation_id": integration.installation_id,
         "account_login": integration.account_login,
@@ -269,54 +250,37 @@ def _github_app_status(user, creator, params):
 register_tool(
     "github_app_status",
     "Show whether this account has the Notechondria GitHub App installed "
-    "(the App token is what course import/sync use). Returns `connected`, "
-    "the `install_url` to install/authorize it, and the linked "
-    "installation id / account when connected.",
+    "and authorized through Settings. Returns the installation and account when connected.",
     {"type": "object", "properties": {}},
     _github_app_status,
 )
 
 
 def _connect_github_app(user, creator, params):
-    """Persist a GitHub App installation id for this account (the id from
-    the `?installation_id=` GitHub redirect after installing the App).
-    Once connected, the App token can read/write any repo the installation
-    was granted — see `list_github_repos`."""
-    from creators.models import GithubIntegration
+    from creators.services.github_install import select_backup
 
-    installation_id = (params.get("installation_id") or "").strip()
-    if not installation_id:
-        raise ValueError("installation_id is required (from the GitHub App install redirect).")
-    integration, _created = GithubIntegration.objects.update_or_create(
-        creator=creator,
-        defaults={
-            "installation_id": installation_id,
-            "account_login": (params.get("account_login") or "").strip(),
-            "repo_full_name": (params.get("repo_full_name") or "").strip(),
-            "repo_default_branch": (params.get("repo_default_branch") or "main").strip() or "main",
-            "last_error": "",
-        },
+    integration = select_backup(
+        creator, (params.get("installation_id") or "").strip(),
+        (params.get("repo_full_name") or "").strip(),
     )
     return {
         "connected": True,
         "installation_id": integration.installation_id,
         "account_login": integration.account_login,
+        "repo_full_name": integration.repo_full_name,
     }
 
 
 register_tool(
     "connect_github_app",
-    "Link a GitHub App installation to this account by its installation id "
-    "(the `installation_id` from the GitHub redirect after installing the "
-    "App on a repo/org). Idempotent — re-linking updates the id. This is "
-    "how you 'bind the app to a repo' before import/sync.",
+    "Check an existing installation authorized in Notechondria Settings. "
+    "Optionally choose a separate backup repository from list_github_repos. "
+    "Use set_course_git for a course.",
     {
         "type": "object",
         "properties": {
-            "installation_id": {"type": "string", "description": "Installation id from the GitHub App install redirect."},
-            "account_login": {"type": "string", "description": "Owner login the App was installed on (optional)."},
-            "repo_full_name": {"type": "string", "description": "Default profile-sync repo 'owner/name' (optional; course binding uses set_course_git instead)."},
-            "repo_default_branch": {"type": "string", "description": "Default branch (default 'main')."},
+            "installation_id": {"type": "string", "description": "Verified ID from github_app_status."},
+            "repo_full_name": {"type": "string", "description": "Profile backup repository owner/name."},
         },
         "required": ["installation_id"],
     },
@@ -331,11 +295,11 @@ def _list_github_repos(user, creator, params):
         list_installation_repositories,
     )
 
-    integration = GithubIntegration.objects.filter(creator=creator).first()
+    integration = GithubIntegration.objects.filter(creator=creator, installation_verified=True).first()
     if integration is None:
         raise ValueError(
             "No GitHub App installation linked to this account. "
-            "Install the app, then call connect_github_app first."
+            "Authorize the GitHub App in Notechondria Settings first."
         )
     try:
         repos = list_installation_repositories(integration)
@@ -349,7 +313,7 @@ register_tool(
     "List the repositories the linked GitHub App installation can access "
     "(each with `full_name`, `default_branch`, `private`). Use this to "
     "confirm a repo is reachable before binding a course to it with "
-    "set_course_git. Requires connect_github_app first.",
+    "set_course_git. Requires GitHub App authorization in Settings.",
     {"type": "object", "properties": {}},
     _list_github_repos,
 )
@@ -509,14 +473,7 @@ register_tool(
 
 def _list_course_notes(user, creator, params):
     course = get_object_or_404(Course, pk=params["course_id"])
-    notes_qs = (
-        course.notes.filter(deleted_at__isnull=True)
-        .select_related("course_id", "creator_id__user_id")
-        .order_by("-last_edit")
-    )
-    is_owner = course.creator_id_id == creator.id
-    if not is_owner:
-        notes_qs = notes_qs.filter(is_public=True)
+    notes_qs = visible_course_notes(course, user).order_by("sort_order", "-last_edit")
     return {
         "course_id": course.id,
         "notes": [_note_payload(n) for n in notes_qs[:200]],

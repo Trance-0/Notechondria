@@ -641,29 +641,30 @@ class GithubSyncStatusApiView(APIView):
 
     def get(self, request):
         from .models import GithubIntegration
+        from .services.github_install import install_url
 
         creator = ensure_creator(request.user)
-        integration = GithubIntegration.objects.filter(creator=creator).first()
-        install_url = settings.GITHUB_DATA_SYNC_APP_INSTALL_URL or ""
-        if not integration:
-            return Response({
-                "connected": False,
-                "install_url": install_url,
-                "app_name": settings.GITHUB_DATA_SYNC_APP_NAME or "",
-            })
-        return Response({
-            "connected": True,
-            "install_url": install_url,
+        integration = GithubIntegration.objects.filter(
+            creator=creator, installation_verified=True,
+        ).first()
+        data = {
+            "connected": bool(integration),
+            "install_url": install_url(creator),
+            "callback_origin": absolute_media_url(request, "/").rstrip("/"),
             "app_name": settings.GITHUB_DATA_SYNC_APP_NAME or "",
-            "account_login": integration.account_login,
-            "repo_full_name": integration.repo_full_name,
-            "repo_default_branch": integration.repo_default_branch,
-            "last_push_at": integration.last_push_at.isoformat()
-            if integration.last_push_at
-            else None,
-            "last_push_sha": integration.last_push_sha,
-            "last_error": integration.last_error or "",
-        })
+        }
+        if integration:
+            data.update({
+                "installation_id": integration.installation_id,
+                "account_login": integration.account_login,
+                "repo_full_name": integration.repo_full_name,
+                "repo_default_branch": integration.repo_default_branch,
+                "last_push_at": integration.last_push_at.isoformat()
+                if integration.last_push_at else None,
+                "last_push_sha": integration.last_push_sha,
+                "last_error": integration.last_error or "",
+            })
+        return Response(data, headers={"Cache-Control": "no-store"})
 
     def delete(self, request):
         """Disconnect the App installation. Does NOT uninstall the App
@@ -678,74 +679,32 @@ class GithubSyncStatusApiView(APIView):
 
 
 class GithubSyncCallbackSerializer(serializers.Serializer):
-    installation_id = serializers.CharField(max_length=64)
-    account_login = serializers.CharField(
-        max_length=80, required=False, allow_blank=True, default=""
-    )
-    repo_full_name = serializers.CharField(
-        max_length=160, required=False, allow_blank=True, default=""
-    )
-    repo_default_branch = serializers.CharField(
-        max_length=80, required=False, allow_blank=True, default="main"
-    )
+    installation_id = serializers.RegexField(r"^[1-9][0-9]{0,19}$")
+    proof = serializers.CharField(max_length=64, required=False)
+    repo_full_name = serializers.CharField(max_length=160, required=False)
 
 
 class GithubSyncCallbackApiView(APIView):
-    """Persist (or update) the install id after the user completes the
-    GitHub App install flow.
-
-    The frontend sends the install id from the GitHub redirect query
-    string (`?installation_id=...`) along with the user's chosen repo.
-    """
+    """Redeem a GitHub authorization or select a verified backup repo."""
 
     permission_classes = [permissions.IsAuthenticated]
 
     def post(self, request):
-        from .models import GithubIntegration
+        from .services.github_install import accept_install, select_backup
 
-        # 0.1.120: structured entry log for the GH-link round trip.
-        # The earlier "no logs on backend" symptom came from this view
-        # being silent on success — when the SPA cold-boots after the
-        # GitHub redirect with an expired Casdoor JWT, DRF rejects the
-        # request as 401 before reaching the view, so the install is
-        # silently dropped on the floor. Logging entry + exit here
-        # plus DRF's authentication-failed line gives a clear trace.
-        logger.info(
-            "GitHub sync install callback received: "
-            "Backend.Creators.GithubSync/install_callback — "
-            "user=%s installation_id=%r repo=%r.",
-            request.user.username,
-            request.data.get("installation_id"),
-            request.data.get("repo_full_name") or "",
-        )
         serializer = GithubSyncCallbackSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         creator = ensure_creator(request.user)
-        integration, _created = GithubIntegration.objects.update_or_create(
-            creator=creator,
-            defaults={
-                "installation_id": serializer.validated_data["installation_id"],
-                "account_login": serializer.validated_data.get(
-                    "account_login", ""
-                ),
-                "repo_full_name": serializer.validated_data.get(
-                    "repo_full_name", ""
-                ),
-                "repo_default_branch": serializer.validated_data.get(
-                    "repo_default_branch", "main"
-                ) or "main",
-                "last_error": "",
-            },
-        )
-        logger.info(
-            "GitHub sync install persisted: "
-            "Backend.Creators.GithubSync/install_callback — "
-            "user=%s installation_id=%s repo=%s created=%s.",
-            request.user.username,
-            integration.installation_id,
-            integration.repo_full_name or "<unset>",
-            _created,
-        )
+        data = serializer.validated_data
+        try:
+            if data.get("proof"):
+                integration = accept_install(creator, data["installation_id"], data["proof"])
+            else:
+                integration = select_backup(
+                    creator, data["installation_id"], data.get("repo_full_name", ""),
+                )
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response({
             "connected": True,
             "installation_id": integration.installation_id,
@@ -846,7 +805,9 @@ class GithubSyncReposApiView(APIView):
         )
 
         creator = ensure_creator(request.user)
-        integration = GithubIntegration.objects.filter(creator=creator).first()
+        integration = GithubIntegration.objects.filter(
+            creator=creator, installation_verified=True,
+        ).first()
         if integration is None:
             return Response(
                 {"detail": (
@@ -859,12 +820,12 @@ class GithubSyncReposApiView(APIView):
             )
         try:
             repos = list_installation_repositories(integration)
-        except GithubSyncError as exc:
+        except GithubSyncError:
             return Response(
                 {"detail": (
                     "Cannot list repositories: "
                     "Backend.Creators.GithubSync/list_repos — "
-                    f"{exc}"
+                    "check GitHub App access and retry."
                 )},
                 status=status.HTTP_400_BAD_REQUEST,
             )

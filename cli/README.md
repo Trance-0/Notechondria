@@ -1,44 +1,37 @@
-# notechondria-mcp (CLI)
+# Notechondria MCP CLI
 
-A standalone [MCP](https://modelcontextprotocol.io) server for
-Notechondria. It runs as a local process and talks to the Notechondria
-backend over the public `/api/v1` surface using an `ntc_` API key —
-the **same credential and the same tools** as the in-backend `/mcp/`
-endpoint, just decoupled from the Django app.
+`notechondria-mcp` runs a [Model Context Protocol](https://modelcontextprotocol.io)
+server over stdio. It uses the same `ntc_` API key and tool names as the
+[hosted server](../docs/server/mcp.md). The CLI talks to `/api/v1/` and
+has no third-party runtime dependencies.
 
-This lives in the repo for now but is an **independent program**
-(its own `pyproject.toml`, no imports from `backend/`); it may move to
-its own repository later. See
-[`docs/integrations/mcp-cli-migration.md`](../docs/integrations/mcp-cli-migration.md)
-for the full migration plan and phasing.
+## Install the stable release
 
-> **Parity rule (agent-oriented development):** every new tool or
-> behavior must be implemented in **both** this CLI
-> (`notechondria_mcp/tools.py`) and the backend MCP
-> (`backend/mcp/tools.py`). The two servers must stay interchangeable.
-
-## Install
+Use Python 3.9 or newer. Download `notechondria_mcp-0.1.204-py3-none-any.whl`
+from the [v0.1.204 GitHub release](https://github.com/Trance-0/Notechondria/releases/tag/v0.1.204).
+In the download directory, install the wheel directly.
 
 ```bash
-cd cli
-pip install -e .
+python -m pip install --no-index --upgrade ./notechondria_mcp-0.1.204-py3-none-any.whl
 ```
+
+The CLI ships as a GitHub release asset. No PyPI account or package index
+is required. For later releases use the wheel attached to the
+[latest stable release](https://github.com/Trance-0/Notechondria/releases/latest).
 
 ## Configure
 
-One API key per user. Mint it in the web app: **Settings → API
-settings → rotate API key** (`POST /api/v1/auth/rotate-api-key/`),
-copy the `ntc_…` value (shown once).
-
-Provide it via env vars:
+In Settings, rotate your API key and copy the `ntc_` value immediately.
+Rotation invalidates the previous key. Keep the key out of source control
+and use environment variables or a private configuration file.
 
 ```bash
 export NOTECHONDRIA_API_URL="https://notechondria.trance-0.com/api/v1"
 export NOTECHONDRIA_API_KEY="ntc_xxxxxxxx"
 ```
 
-…or a config file at `~/.notechondria/config.json` (override the path
-with `NOTECHONDRIA_CONFIG`):
+The default configuration file is `~/.notechondria/config.json`.
+Override the path with `NOTECHONDRIA_CONFIG`.
 
 ```json
 { "api_url": "https://notechondria.trance-0.com/api/v1", "api_key": "ntc_xxxx" }
@@ -73,6 +66,42 @@ notechondria-mcp batch syllabus.jsonl
 List before creating in bulk (`list_events` / `list_notes`) so reruns
 do not duplicate existing items.
 
+### Create a course, then bind a repository
+
+Use `create_course` with `{"title":"Physics","from_template":true}` to
+create two starter notes. Set `template_locale` to `zh` for Chinese or `en`
+for English. Course metadata is public. Review the
+[course sharing and repository guide](../docs/integrations/course-repo-format.md)
+before adding private content.
+
+1. Export the course from the app and put its files in a dedicated repository.
+   Authorize the GitHub App in Settings. Check `github_app_status` and
+   `list_github_repos`. Use a different repository for account backups.
+2. Call `set_course_git` with the returned course ID, `repo` and `branch`.
+   Binding leaves writes off by default. The branch must already exist.
+3. Call `import_course_git` with only `course_id`. Review the sections,
+   counts and warnings. To apply, repeat with the returned `revision`.
+   If files or local notes change, preview again.
+
+For example, these are separate batch inputs for course 9. Run the second
+only after reviewing the first result and replacing the placeholder.
+
+```json
+{"tool":"import_course_git","arguments":{"course_id":9}}
+```
+
+```json
+{"tool":"import_course_git","arguments":{"course_id":9,"revision":"REVIEWED_REVISION"}}
+```
+
+`connect_github_app` checks the verified `installation_id` from
+`github_app_status` and optionally selects `repo_full_name` for profile
+backups. Installation authorization stays in Settings.
+
+Only enable `sync_enabled` in `set_course_git` if you want to write changes
+back to mapped files. Enabling it allows both idle writes and immediate
+`sync_course_git` calls. The course configuration can further restrict paths.
+
 ### Wire into an agent host
 
 Most desktop agent hosts launch an MCP server over stdio. Example
@@ -92,54 +121,22 @@ Most desktop agent hosts launch an MCP server over stdio. Example
 }
 ```
 
-### Claude Code (repo `.mcp.json`)
+### Project configuration
 
-This repo ships a project-scoped [`.mcp.json`](../.mcp.json) at its root,
-so a Claude Code session opened here picks up all 41 tools automatically —
-no per-session wiring. It runs the installed `notechondria-mcp` console
-script against the **deployed** backend by default.
-
-Two one-time prerequisites (the config file holds **no secret** — the key
-is read from your environment, never committed):
-
-```bash
-cd cli && pip install -e .          # puts `notechondria-mcp` on PATH
-export NOTECHONDRIA_API_KEY="ntc_xxxxxxxx"   # your rotated key
-# optional: point at a different backend (defaults to the deployed one)
-# export NOTECHONDRIA_API_URL="http://localhost:9080/api/v1"
-```
-
-`NOTECHONDRIA_API_URL` defaults to
-`https://notechondria.trance-0.com/api/v1` via `${VAR:-default}`
-expansion; set the env var to override. If `NOTECHONDRIA_API_KEY` is
-unset the server simply fails to connect (Claude Code reports it and
-continues) — nothing else is affected.
+The project [.mcp.json](../.mcp.json) launches `notechondria-mcp` from
+`PATH`. Set `NOTECHONDRIA_API_KEY` in the host environment. Override
+`NOTECHONDRIA_API_URL` to select a different deployment.
 
 ## Tools
 
-Full parity with the in-backend MCP since 0.1.146: all 41 tools from
-`backend/mcp/tools.py` are implemented over REST with matching names,
-schemas, and descriptions. The `initialize` result carries the same
-baseline `instructions` operating manual
-(`notechondria_mcp/instructions.py`) plus the user's `skill.md`.
+Use `tools/list` for current schemas. Both servers include the baseline
+instructions and the user's `mcp_skill_md` from Settings in `initialize`.
+Keep `cli/notechondria_mcp/tools.py` aligned with the handlers in
+`backend/mcp/`. See the [tool reference](../docs/server/mcp.md) and
+[CLI migration guide](../docs/integrations/mcp-cli-migration.md).
 
-## Develop / test
+## Develop and test
 
-```bash
-cd cli
-python -m unittest discover tests   # no network, no MCP SDK needed
-```
-
-## Design notes
-
-- **Transport:** newline-delimited JSON-RPC 2.0 over stdio (the MCP
-  stdio convention), implemented directly (`server.py`) — no external
-  MCP SDK dependency yet, so the skeleton is self-contained and
-  testable. It can adopt the official `mcp` Python SDK later without
-  changing the tool layer.
-- **Auth:** `Authorization: Bearer ntc_<key>` on every request; the
-  backend validates it with `ApiKeyAuthentication` — the same path
-  `/mcp/` uses.
-- **Skill.md:** `initialize` fetches the user's `mcp_skill_md` (from
-  `GET /api/v1/settings/`) and returns it as the MCP `instructions`
-  field, matching the in-backend server.
+Jenkins runs the CLI tests against a fake backend, builds the wheel and
+checks the artifact name against `VERSION`. Publish only the wheel from
+the verified stable release.

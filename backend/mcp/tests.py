@@ -426,7 +426,7 @@ class McpToolTests(TestCase):
         )
         self.assertFalse(cleared["is_bound"])
 
-    def test_import_course_git_creates_notes(self):
+    def test_import_course_git_previews_before_creating_notes(self):
         from unittest.mock import patch
         from creators.models import GithubIntegration
 
@@ -435,7 +435,7 @@ class McpToolTests(TestCase):
             git_repo="octo/docs", git_branch="main",
         )
         GithubIntegration.objects.create(
-            creator=self.creator, installation_id="inst-mcp",
+            creator=self.creator, installation_verified=True, installation_id="inst-mcp",
         )
         files = {
             "docs/intro.md": "# Intro\nbody",
@@ -443,7 +443,14 @@ class McpToolTests(TestCase):
         }
         with patch("courses.git_service.fetch_course_repo",
                    return_value=(None, files, list(files))):
-            resp = self._call_tool("import_course_git", {"course_id": course.id})
+            args = {"course_id": course.id}
+            preview = self._tool_result(self._call_tool("import_course_git", args))
+            self.assertEqual(preview["created"], 2)
+            self.assertFalse(course.notes.exists())
+            stale = self._call_tool("import_course_git", {**args, "revision": "stale"})
+            self.assertTrue(stale.json()["result"]["isError"])
+            self.assertFalse(course.notes.exists())
+            resp = self._call_tool("import_course_git", {**args, "revision": preview["revision"]})
         result = self._tool_result(resp)
         self.assertEqual(result["created"], 2)
         self.assertEqual(
@@ -462,7 +469,7 @@ class McpToolTests(TestCase):
             git_pending_since=timezone.now(),
         )
         GithubIntegration.objects.create(
-            creator=self.creator, installation_id="inst-sync-mcp",
+            creator=self.creator, installation_verified=True, installation_id="inst-sync-mcp",
         )
         Note.objects.create(
             creator_id=self.creator, course_id=course, sharing_id=_sid(),
@@ -471,6 +478,9 @@ class McpToolTests(TestCase):
         )
         with patch.object(git_service, "_commit_files", return_value="sha") as m:
             resp = self._call_tool("sync_course_git", {"course_id": course.id})
+            Course.objects.filter(pk=course.id).update(git_sync_enabled=False)
+            disabled = self._call_tool("sync_course_git", {"course_id": course.id})
+            self.assertTrue(disabled.json()["result"]["isError"])
         result = self._tool_result(resp)
         self.assertEqual(result["files"], 1)
         m.assert_called_once()
@@ -485,7 +495,7 @@ class McpToolTests(TestCase):
         self.assertFalse(self._tool_result(resp)["connected"])
         # Connected after linking.
         GithubIntegration.objects.create(
-            creator=self.creator, installation_id="inst-42",
+            creator=self.creator, installation_verified=True, installation_id="inst-42",
             account_login="Nesbitt-bot",
         )
         resp2 = self._call_tool("github_app_status", req_id=2)
@@ -494,29 +504,33 @@ class McpToolTests(TestCase):
         self.assertEqual(result["installation_id"], "inst-42")
         self.assertEqual(result["account_login"], "Nesbitt-bot")
 
-    def test_connect_github_app_persists_installation(self):
+    def test_connect_github_app_cannot_claim_or_change_installations(self):
         from creators.models import GithubIntegration
 
-        resp = self._call_tool("connect_github_app", {
-            "installation_id": "99887", "account_login": "Nesbitt-bot",
-        })
-        result = self._tool_result(resp)
-        self.assertTrue(result["connected"])
-        self.assertEqual(result["installation_id"], "99887")
-        integration = GithubIntegration.objects.get(creator=self.creator)
-        self.assertEqual(integration.installation_id, "99887")
-        # Idempotent re-link updates the id.
-        self._call_tool("connect_github_app",
-                        {"installation_id": "55443"}, req_id=2)
-        integration.refresh_from_db()
-        self.assertEqual(integration.installation_id, "55443")
+        resp = self._call_tool("connect_github_app", {"installation_id": "99887"})
+        self.assertTrue(resp.json()["result"].get("isError"))
+        self.assertFalse(GithubIntegration.objects.filter(creator=self.creator).exists())
+        row = GithubIntegration.objects.create(creator=self.creator, installation_id="99887")
+        self.assertTrue(self._call_tool("list_github_repos", req_id=2).json()["result"].get("isError"))
+        row.installation_verified = True
+        row.save()
+        resp = self._call_tool("connect_github_app", {"installation_id": "55443"}, req_id=3)
+        self.assertTrue(resp.json()["result"].get("isError"))
+        verified = self._tool_result(self._call_tool("connect_github_app", {
+            "installation_id": "99887", "account_login": "untrusted", "repo_default_branch": "other",
+        }))
+        self.assertTrue(verified["connected"])
+        row.refresh_from_db()
+        self.assertEqual(row.installation_id, "99887")
+        self.assertNotEqual(row.account_login, "untrusted")
+        self.assertNotEqual(row.repo_default_branch, "other")
 
     def test_list_github_repos_returns_installation_repos(self):
         from unittest.mock import patch
         from creators.models import GithubIntegration
 
         GithubIntegration.objects.create(
-            creator=self.creator, installation_id="inst-repos",
+            creator=self.creator, installation_verified=True, installation_id="inst-repos",
         )
         fake_repos = [
             {"full_name": "Nesbitt-bot/Veronica-7", "default_branch": "main", "private": False},

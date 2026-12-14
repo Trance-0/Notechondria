@@ -179,6 +179,13 @@ def arm_course_sync(note):
     mark_course_pending(course)
 
 
+def visible_course_notes(course, user):
+    notes = course.notes.filter(deleted_at__isnull=True).select_related("course_id", "creator_id__user_id")
+    if not user or not user.is_authenticated or not course.creator_id or course.creator_id.user_id_id != user.id:
+        notes = notes.filter(is_public=True)
+    return notes
+
+
 def unique_course_slug(title: str, fallback: str = "course") -> str:
     base = slugify(title)[:100] or fallback
     candidate = base
@@ -321,13 +328,14 @@ class NoteSummarySerializer(serializers.ModelSerializer):
 
     def to_representation(self, instance):
         data = super().to_representation(instance)
-        if instance.metadata_json:
-            try:
-                metadata = json.loads(instance.metadata_json)
-            except (TypeError, ValueError):
-                metadata = None
-            if isinstance(metadata, dict) and metadata.get("format") == "post":
-                data["format"] = "post"
+        from courses.course_repo import load_frontmatter_dict
+        if load_frontmatter_dict(instance.metadata_json).get("format") == "post":
+            data["format"] = "post"
+        tags = load_frontmatter_dict(instance.custom_meta).get("tags")
+        if isinstance(tags, list):
+            tags = [label for label in tags if isinstance(label, str)]
+        if isinstance(tags, (str, list)) and tags:
+            data["tags"] = tags
         return data
 
     def get_excerpt(self, obj):
@@ -449,17 +457,7 @@ class CourseSerializer(serializers.ModelSerializer):
 
     def get_recent_notes(self, obj):
         request = self.context.get("request") if self.context else None
-        recent_notes = obj.notes.filter(deleted_at__isnull=True).order_by("-last_edit")
-        if (
-            request is None
-            or not request.user.is_authenticated
-            or obj.creator_id is None
-            or obj.creator_id.user_id_id != request.user.id
-        ):
-            # Non-owners only see notes explicitly flagged ``is_public=True``.
-            # Pre-0.1.83 promoted "default course" notes to public; that
-            # rule was removed there and never reinstated.
-            recent_notes = recent_notes.filter(is_public=True)
+        recent_notes = visible_course_notes(obj, getattr(request, "user", None)).order_by("-last_edit")
         return NoteSummarySerializer(
             recent_notes[:5],
             many=True,
@@ -495,6 +493,8 @@ class CourseSerializer(serializers.ModelSerializer):
 
 
 class CourseWriteSerializer(serializers.Serializer):
+    from_template = serializers.BooleanField(required=False)
+    template_locale = serializers.ChoiceField(choices=["en", "zh"], required=False)
     title = serializers.CharField(max_length=120)
     description = serializers.CharField(required=False, allow_blank=True, allow_null=True)
     client_course_id = serializers.CharField(required=False, allow_blank=True, max_length=64)
@@ -502,6 +502,22 @@ class CourseWriteSerializer(serializers.Serializer):
     color_hue = serializers.IntegerField(
         required=False, allow_null=True, min_value=0, max_value=359
     )
+
+    @transaction.atomic
+    def create(self, validated_data):
+        title = validated_data["title"]
+        course = Course.objects.create(
+            creator_id=validated_data["creator_id"],
+            client_course_id=validated_data.get("client_course_id") or None,
+            slug=unique_course_slug(title, fallback="local-course"),
+            title=title,
+            description=validated_data.get("description") or "",
+            icon=validated_data.get("icon"),
+        )
+        if validated_data.get("from_template"):
+            from courses.git_service import seed_course
+            seed_course(course, chinese=validated_data.get("template_locale") == "zh")
+        return course
 
 
 class NoteWriteSerializer(serializers.Serializer):
@@ -595,14 +611,21 @@ class CalendarFeedSerializer(serializers.ModelSerializer):
 
 
 def create_blocks_from_markdown(note: Note, creator, markdown: str) -> None:
-    sections = split_markdown_sections(markdown, fallback_title=note.title)
-    for index, section in enumerate(sections):
-        block_type = NoteBlockTypeChoices.TITLE if index == 0 else NoteBlockTypeChoices.TEXT
+    # Keep the body intact, including subsequent headings and fenced code.
+    first, _, body = markdown.partition("\n")
+    if first.startswith("# "):
+        title = first[2:].strip() or note.title
+    else:
+        title, body = note.title, markdown
+    blocks = [(NoteBlockTypeChoices.TITLE, title)]
+    if body.strip():
+        blocks.append((NoteBlockTypeChoices.TEXT, body))
+    for index, (block_type, text) in enumerate(blocks):
         block = NoteBlock.objects.create(
             creator_id=creator,
             note_id=note,
             block_type=block_type,
-            text=section["title"] if index == 0 else section["body"],
+            text=text,
             is_AI_generated=False,
         )
         NoteIndex.objects.create(note_id=note, index=index, noteblock_id=block)

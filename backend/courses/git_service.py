@@ -11,16 +11,19 @@ the course-git counterpart of ``github_sync``:
 - The network fetch is isolated in ``fetch_course_repo`` so tests can
   mock it with a synthetic file tree.
 
-Markdown only (v1); the adapter skips ``.mdx`` and reports it.
+MDX expressions and imports remain inert source text.
 """
 
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import logging
+from urllib.parse import quote
 
 import requests
+import yaml
 
 from django.db import transaction
 from django.utils import timezone
@@ -28,10 +31,15 @@ from django.utils import timezone
 from courses.course_repo import (
     CONFIG_FILENAME,
     compose_markdown,
+    content_path,
     load_course_config,
     load_frontmatter_dict,
     parse_course_repo,
+    safe_course_path,
+    valid_branch,
+    valid_course_repo,
 )
+from courses.course_package import course_notes, document_frontmatter, document_paths, starter_files
 from courses.models import Course, CourseOperationLog, CourseOperationTypeChoices
 from creators.models import GithubIntegration
 from creators.services import github_sync
@@ -52,148 +60,207 @@ class CourseGitServiceError(RuntimeError):
     reachable, etc.). Callers map this to a 400 / tool error."""
 
 
-def integration_for(creator) -> "GithubIntegration | None":
-    return GithubIntegration.objects.filter(creator=creator).first()
+def integration_for(course):
+    if not valid_course_repo(course.git_repo or "") or not valid_branch(course.git_branch or "main"):
+        raise CourseGitServiceError(
+            "Course unavailable: Backend.Courses.Git/connect — select a GitHub repository and branch."
+        )
+    integration = GithubIntegration.objects.filter(creator=course.creator_id, installation_verified=True).first()
+    if integration is None:
+        raise CourseGitServiceError(
+            "Course unavailable: Backend.Courses.Git/connect — connect your GitHub account first."
+        )
+    if integration.repo_full_name.lower() == course.git_repo.lower():
+        raise CourseGitServiceError(
+            "Course unavailable: Backend.Courses.Git/connect — select a repository separate from the account backup."
+        )
+    return integration
 
 
-def _get_file_text(repo: str, branch: str, path: str, headers: dict) -> "str | None":
-    url = f"{GITHUB_API}/repos/{repo}/contents/{path}"
+def _headers(integration):
     try:
-        resp = requests.get(url, headers=headers, params={"ref": branch}, timeout=15)
-    except requests.RequestException:
-        return None
-    if resp.status_code != 200:
-        return None
-    payload = resp.json()
-    if payload.get("encoding") == "base64" and payload.get("content"):
-        return base64.b64decode(payload["content"]).decode("utf-8", "replace")
-    return None
+        return github_sync.github_request_headers(github_sync.installation_token(integration))
+    except github_sync.GithubSyncError as exc:
+        raise CourseGitServiceError(
+            "Repository unavailable: Backend.Courses.Git/connect — GitHub App authorization failed."
+        ) from exc
+
+
+def _request(method, url, headers, **kwargs):
+    try:
+        resp = method(url, headers=headers, timeout=30, **kwargs)
+        if 200 <= resp.status_code < 300:
+            return resp.json()
+    except requests.RequestException as exc:
+        raise CourseGitServiceError(
+            "Repository unavailable: Backend.Courses.Git/request — GitHub request failed."
+        ) from exc
+    raise CourseGitServiceError(
+        f"Repository unavailable: Backend.Courses.Git/request — GitHub returned {resp.status_code}."
+    )
+
+
+def _blob(base, entry, headers):
+    data = _request(requests.get, f"{base}/blobs/{entry['sha']}", headers)
+    try:
+        if data.get("encoding") == "base64":
+            return base64.b64decode(data["content"]).decode("utf-8")
+    except (KeyError, TypeError, ValueError):
+        pass
+    raise CourseGitServiceError(
+        "File unavailable: Backend.Courses.Git/read — expected UTF-8 text from GitHub."
+    )
+
+
+def _snapshot(base, ref, headers):
+    """Read the config and eligible file identities from one immutable tree."""
+    data = _request(requests.get, f"{base}/trees/{quote(ref, safe='')}?recursive=1", headers)
+    if data.get("truncated") or "tree" not in data:
+        raise CourseGitServiceError(
+            "Repository unavailable: Backend.Courses.Git/read — incomplete file tree."
+        )
+    entries = {
+        e["path"]: e for e in data["tree"]
+        if e["type"] == "blob" and e.get("mode", "100644") in ("100644", "100755")
+    }
+    if {"manifest.json", "profile/creator.json", "profile/settings.json"} <= entries.keys():
+        raise CourseGitServiceError(
+            "Repository unavailable: Backend.Courses.Git/read — this repository contains an account backup."
+        )
+    config = entries.get(CONFIG_FILENAME)
+    if any(e["path"] == CONFIG_FILENAME for e in data["tree"]) and (
+        config is None or config.get("size", 0) > MAX_FILE_BYTES
+    ):
+        raise CourseGitServiceError(
+            "Configuration unavailable: Backend.Courses.Git/read — expected a regular YAML file under 512 KiB."
+        )
+    return _blob(base, config, headers) if config else None, entries
 
 
 def fetch_course_repo(integration, repo: str, branch: str):
     """Return ``(config_text, files, all_paths)`` for a repo, where
     ``files`` maps repo-relative path -> text for **markdown files only**.
     Uses the App installation token. Isolated for mockability."""
-    token = github_sync.installation_token(integration)
-    headers = github_sync.github_request_headers(token)
+    headers = _headers(integration)
 
-    config_text = _get_file_text(repo, branch, CONFIG_FILENAME, headers)
-
-    tree_url = f"{GITHUB_API}/repos/{repo}/git/trees/{branch}"
-    try:
-        resp = requests.get(
-            tree_url, headers=headers, params={"recursive": "1"}, timeout=30
-        )
-    except requests.RequestException as exc:
-        raise CourseGitServiceError(f"could not read repo tree: {exc}") from exc
-    if resp.status_code >= 400:
-        raise CourseGitServiceError(
-            f"GitHub returned {resp.status_code} reading the repo tree for {repo}."
-        )
-    tree = resp.json().get("tree", [])
-    all_paths = [e.get("path", "") for e in tree if e.get("type") == "blob"]
-
+    base = f"{GITHUB_API}/repos/{repo}/git"
+    config_text, entries = _snapshot(base, branch, headers)
     files: dict[str, str] = {}
-    fetched = 0
-    for entry in tree:
-        path = entry.get("path", "")
-        if entry.get("type") != "blob" or not path.endswith(".md"):
+    for path, entry in entries.items():
+        if not safe_course_path(path) or (entry.get("size") or 0) > MAX_FILE_BYTES:
             continue
-        if (entry.get("size") or 0) > MAX_FILE_BYTES:
-            continue
-        if fetched >= MAX_MARKDOWN_FILES:
+        if len(files) >= MAX_MARKDOWN_FILES:
             break
-        blob_url = f"{GITHUB_API}/repos/{repo}/git/blobs/{entry['sha']}"
-        try:
-            blob = requests.get(blob_url, headers=headers, timeout=20)
-        except requests.RequestException:
-            continue
-        if blob.status_code != 200:
-            continue
-        data = blob.json()
-        if data.get("encoding") == "base64" and data.get("content") is not None:
-            files[path] = base64.b64decode(data["content"]).decode("utf-8", "replace")
-            fetched += 1
-    return config_text, files, all_paths
+        files[path] = _blob(base, entry, headers)
+    return config_text, files, list(entries)
 
 
-def import_course_from_repo(course) -> dict:
+def import_course_from_repo(course, *, preview=False, revision=None) -> dict:
     """Pull the bound repo's markdown into the course's notes. Idempotent:
     notes are matched by ``git_path`` (created if new, updated if the
     title/content changed). Returns a summary and writes a GIT_IMPORT log."""
-    creator = course.creator_id
-    if not course.git_repo:
-        raise CourseGitServiceError("This course is not bound to a repository.")
-    integration = integration_for(creator)
-    if integration is None:
+    if not preview and not revision:
         raise CourseGitServiceError(
-            "Connect your GitHub account (install the app) before importing."
+            "Import stopped: Backend.Courses.Git/import — preview the course and supply its revision."
         )
+    integration = integration_for(course)
     branch = course.git_branch or "main"
     config_text, files, all_paths = fetch_course_repo(integration, course.git_repo, branch)
-    config = load_course_config(config_text, repo_name=course.git_repo, paths=all_paths)
-    parsed = parse_course_repo(files, config)
+    try:
+        config = load_course_config(config_text, repo_name=course.git_repo, paths=all_paths)
+        parsed = parse_course_repo(files, config)
+    except (yaml.YAMLError, AttributeError, KeyError, TypeError, ValueError) as exc:
+        raise CourseGitServiceError(
+            "Import stopped: Backend.Courses.Git/import — check notechondria.course.yaml and frontmatter."
+        ) from exc
+    return apply_documents(course, parsed, preview=preview, revision=revision)
 
-    from notes.services import ensure_note_name
+
+def seed_course(course, *, chinese=False):
+    files = starter_files(course.title, chinese=chinese)
+    config = load_course_config(files.pop(CONFIG_FILENAME))
+    apply_documents(course, parse_course_repo(files, config))
+
+
+@transaction.atomic
+def apply_documents(course, parsed, *, preview=False, revision=None):
+    """Use one path for template creation, preview and confirmed imports."""
+    from notes.api_common import create_blocks_from_markdown, replace_note_blocks
+    from notes.services import ensure_note_name, snapshot_note_version
+
+    locked = Course.objects.select_for_update().get(pk=course.pk)
+    if (locked.creator_id_id, locked.git_repo, locked.git_branch) != (
+        course.creator_id_id, course.git_repo, course.git_branch,
+    ):
+        raise CourseGitServiceError(
+            "Import stopped: Backend.Courses.Git/import — course binding changed. Preview again."
+        )
+    creator, branch = course.creator_id, course.git_branch or "main"
+    existing = document_paths(course_notes(course).select_for_update())
+    state = [course.pk, course.git_repo, branch, parsed, [
+        (p, n.pk, n.last_edit) for p, n in existing.items()
+    ]]
+    try:
+        digest = hashlib.sha256(json.dumps(state, default=str, ensure_ascii=False).encode()).hexdigest()
+    except (TypeError, ValueError, RecursionError) as exc:
+        raise CourseGitServiceError(
+            "Import stopped: Backend.Courses.Git/import — unsupported YAML metadata."
+        ) from exc
+    if revision is not None and revision != digest:
+        raise CourseGitServiceError(
+            "Import stopped: Backend.Courses.Git/import — files changed since preview. Preview again."
+        )
 
     created = updated = 0
-    for module_index, module in enumerate(parsed["modules"]):
-        module_title = (module.get("title") or "")[:160]
-        for note_index, note_data in enumerate(module["notes"]):
-            # Reading position: modules stay grouped and ordered, notes
-            # keep the adapter's within-module order (frontmatter
-            # `order`/`sidebar_position`, then path). 1-based so 0 keeps
-            # meaning "unset" for natively-created notes.
-            sort_order = (module_index + 1) * 1000 + note_index + 1
-            git_path = note_data["path"]
-            title = (note_data["title"] or "Untitled")[:100]
-            markdown = note_data["markdown"]
-            # Preserve the file's own frontmatter (sidebar_position, title,
-            # …) so a later sync re-emits it and doesn't break the repo's
-            # site rendering.
-            frontmatter_json = json.dumps(note_data.get("frontmatter") or {}, default=str)
-            existing = Note.objects.filter(
-                creator_id=creator,
-                course_id=course,
-                git_path=git_path,
-                deleted_at__isnull=True,
-            ).first()
-            if existing is not None:
-                changed = (
-                    existing.content != markdown
-                    or existing.title != title
-                    or existing.custom_meta != frontmatter_json
-                    or existing.module != module_title
-                    or existing.sort_order != sort_order
-                )
-                if not existing.name:
-                    ensure_note_name(existing)
-                    changed = True
-                if changed:
-                    existing.content = markdown
-                    existing.title = title
-                    existing.custom_meta = frontmatter_json
-                    existing.module = module_title
-                    existing.sort_order = sort_order
-                    existing.save()
-                    updated += 1
-            else:
-                note = Note.objects.create(
-                    creator_id=creator,
-                    course_id=course,
-                    sharing_id=generate_unique_id(Note, "sharing_id"),
-                    title=title,
-                    content=markdown,
-                    git_path=git_path,
-                    custom_meta=frontmatter_json,
-                    module=module_title,
-                    sort_order=sort_order,
-                    editor_mode="G",
-                )
-                ensure_note_name(note)
-                if note.name:
-                    note.save(update_fields=["name"])
+    for module_index, module in enumerate(parsed["modules"], 1):
+        for note_index, item in enumerate(module["notes"], 1):
+            path = item["path"]
+            if not safe_course_path(path):
+                continue
+            meta = item.get("frontmatter") or {}
+            fields = {
+                "git_path": path,
+                "title": (item["title"] or "Untitled")[:100],
+                "content": item["markdown"],
+                "custom_meta": json.dumps(meta, default=str),
+                "module": (module.get("title") or "")[:160],
+                "sort_order": module_index * 1000 + note_index,
+            }
+            note = existing.get(path)
+            if meta.get("format") in ("note", "post"):
+                metadata = load_frontmatter_dict(note.metadata_json) if note else {}
+                if metadata.get("format") != meta["format"]:
+                    fields["metadata_json"] = json.dumps({**metadata, "format": meta["format"]})
+            if note is None:
                 created += 1
+                if preview:
+                    continue
+                write_blocks = create_blocks_from_markdown
+                note = Note(
+                    course_id=course, creator_id=creator,
+                    editor_mode="G", sharing_id=generate_unique_id(Note, "sharing_id"),
+                )
+            else:
+                # Export pads the YAML block and terminates the Markdown.
+                # Linking an ordinary note must preserve its original body.
+                if fields["content"].strip("\n") == note.content.strip("\n"):
+                    fields["content"] = note.content
+                if note.name and all(getattr(note, k) == v for k, v in fields.items()):
+                    continue
+                updated += 1
+                if preview:
+                    continue
+                snapshot_note_version(note, reason="git_import")
+                write_blocks = replace_note_blocks if (
+                    note.content != fields["content"] or note.title != fields["title"]
+                ) else None
+            for key, value in fields.items():
+                setattr(note, key, value)
+            if not note.name:
+                ensure_note_name(note)
+            note.save()
+            if write_blocks:
+                write_blocks(note, creator, note.content)
 
     summary = {
         "repo": course.git_repo,
@@ -204,6 +271,13 @@ def import_course_from_repo(course) -> dict:
         "updated": updated,
         "warnings": parsed["warnings"],
     }
+    if preview:
+        return {
+            **summary, "revision": digest,
+            "sections": [m["title"] for m in parsed["modules"]],
+        }
+    if not course.git_repo:
+        return summary
     CourseOperationLog.objects.create(
         creator_id=creator,
         course_id=course,
@@ -230,16 +304,17 @@ def serialize_course_for_sync(course) -> dict[str, str]:
     """Map the course's git-backed notes to ``{repo_path: markdown}``. The
     file's original frontmatter (stored in ``custom_meta`` on import) is
     re-emitted so sync doesn't strip rendering metadata. Only notes with a
-    ``.md`` ``git_path`` are written — nothing else in the repo is touched."""
+    Markdown or MDX path are written — nothing else in the repo is touched."""
     files: dict[str, str] = {}
-    notes = Note.objects.filter(
-        course_id=course, deleted_at__isnull=True, git_path__isnull=False
-    ).exclude(git_path="")
+    notes = course_notes(course).exclude(git_path__isnull=True).exclude(git_path="")
     for note in notes:
-        if not note.git_path.endswith(".md"):
+        if not safe_course_path(note.git_path):
             continue
-        frontmatter = load_frontmatter_dict(note.custom_meta)
-        files[note.git_path] = compose_markdown(frontmatter, note.content or "")
+        if note.git_path in files:
+            raise CourseGitServiceError(
+                "Sync stopped: Backend.Courses.Git/sync — multiple notes target the same file."
+            )
+        files[note.git_path] = compose_markdown(document_frontmatter(note), note.content)
     return files
 
 
@@ -255,72 +330,53 @@ def _commit_files(integration, repo: str, branch: str, files: dict[str, str], me
     could be killed mid-run (partial, non-atomic push), and flooded the
     repo history. The Git Data API needs a fixed handful of calls
     regardless of file count."""
-    import requests as _requests
-
-    token = github_sync.installation_token(integration)
-    headers = github_sync.github_request_headers(token)
+    headers = _headers(integration)
     git_base = f"{GITHUB_API}/repos/{repo}/git"
 
-    def _get(url: str):
-        try:
-            resp = _requests.get(url, headers=headers, timeout=30)
-        except _requests.RequestException as exc:
-            raise CourseGitServiceError(f"network error contacting GitHub: {exc}") from exc
-        if resp.status_code >= 400:
-            raise CourseGitServiceError(
-                f"GitHub returned {resp.status_code} reading {url.rsplit('/git/', 1)[-1]}."
-            )
-        return resp.json()
-
-    def _post(url: str, body: dict):
-        try:
-            resp = _requests.post(url, headers=headers, json=body, timeout=60)
-        except _requests.RequestException as exc:
-            raise CourseGitServiceError(f"network error contacting GitHub: {exc}") from exc
-        if resp.status_code >= 400:
-            raise CourseGitServiceError(
-                f"GitHub returned {resp.status_code} on {url.rsplit('/git/', 1)[-1]}: "
-                f"{resp.text[:200]}"
-            )
-        return resp.json()
-
-    ref = _get(f"{git_base}/ref/heads/{branch}")
+    ref = _request(requests.get, f"{git_base}/ref/heads/{quote(branch)}", headers)
     base_commit_sha = (ref.get("object") or {}).get("sha")
     if not base_commit_sha:
-        raise CourseGitServiceError(f"branch '{branch}' has no commit to build on.")
-    base_tree_sha = ((_get(f"{git_base}/commits/{base_commit_sha}") or {}).get("tree") or {}).get("sha")
+        raise CourseGitServiceError("Sync stopped: Backend.Courses.Git/sync — the branch has no commits.")
+    base = _request(requests.get, f"{git_base}/commits/{base_commit_sha}", headers)
+    base_tree_sha = (base.get("tree") or {}).get("sha")
     if not base_tree_sha:
-        raise CourseGitServiceError("could not resolve the branch's base tree.")
+        raise CourseGitServiceError("Sync stopped: Backend.Courses.Git/sync — missing repository tree.")
 
+    # Check permissions at the exact parent commit, not at the last import.
+    # Filter in place so reported sync counts reflect only eligible files.
+    config_text, entries = _snapshot(git_base, base_tree_sha, headers)
+    try:
+        config = load_course_config(config_text, repo_name=repo, paths=list(entries))
+        for path in list(files):
+            if path not in entries or not content_path(path, config, write=True):
+                del files[path]
+    except (yaml.YAMLError, AttributeError, KeyError, TypeError, ValueError) as exc:
+        raise CourseGitServiceError(
+            "Sync stopped: Backend.Courses.Git/sync — check notechondria.course.yaml."
+        ) from exc
+    if not files:
+        return ""
     tree_entries = [
-        {"path": path, "mode": "100644", "type": "blob", "content": text}
+        {"path": path, "mode": entries[path].get("mode", "100644"), "type": "blob", "content": text}
         for path, text in files.items()
     ]
-    new_tree = _post(f"{git_base}/trees", {"base_tree": base_tree_sha, "tree": tree_entries})
+    new_tree = _request(requests.post, f"{git_base}/trees", headers, json={
+        "base_tree": base_tree_sha, "tree": tree_entries,
+    })
     if new_tree.get("sha") == base_tree_sha:
         # Recomposed markdown is byte-identical to the repo — don't create
         # an empty commit.
         return ""
 
-    commit = _post(f"{git_base}/commits", {
+    commit = _request(requests.post, f"{git_base}/commits", headers, json={
         "message": message,
         "tree": new_tree["sha"],
         "parents": [base_commit_sha],
     })
     new_commit_sha = commit.get("sha")
     if not new_commit_sha:
-        raise CourseGitServiceError("GitHub did not return a commit sha.")
-    try:
-        upd = _requests.patch(
-            f"{git_base}/refs/heads/{branch}", headers=headers,
-            json={"sha": new_commit_sha}, timeout=30,
-        )
-    except _requests.RequestException as exc:
-        raise CourseGitServiceError(f"network error updating ref: {exc}") from exc
-    if upd.status_code >= 400:
-        raise CourseGitServiceError(
-            f"GitHub returned {upd.status_code} updating branch '{branch}': {upd.text[:200]}"
-        )
+        raise CourseGitServiceError("Sync stopped: Backend.Courses.Git/sync — missing commit SHA.")
+    _request(requests.patch, f"{git_base}/refs/heads/{quote(branch)}", headers, json={"sha": new_commit_sha})
     return new_commit_sha
 
 
@@ -328,26 +384,17 @@ def sync_course_to_repo(course) -> dict:
     """Push the course's notes back to its bound repo (markdown only) and
     update the sync bookkeeping. Clears ``git_pending_since`` on success;
     records ``git_last_sync_error`` and re-raises on failure."""
-    creator = course.creator_id
-    if not course.git_repo:
-        raise CourseGitServiceError("This course is not bound to a repository.")
-    integration = integration_for(creator)
-    if integration is None:
+    if not course.git_sync_enabled:
         raise CourseGitServiceError(
-            "Connect your GitHub account (install the app) before syncing."
+            "Sync stopped: Backend.Courses.Git/sync — enable repository writes for this course first."
         )
+    creator = course.creator_id
+    integration = integration_for(course)
     branch = course.git_branch or "main"
-    files = serialize_course_for_sync(course)
-    if not files:
-        # Nothing to write; just clear the pending flag.
-        course.git_pending_since = None
-        course.git_last_synced_at = timezone.now()
-        course.git_last_sync_error = None
-        course.save(update_fields=["git_pending_since", "git_last_synced_at", "git_last_sync_error"])
-        return {"repo": course.git_repo, "branch": branch, "files": 0, "commit_sha": ""}
     message = f"notechondria: sync course '{course.title}'"
     try:
-        sha = _commit_files(integration, course.git_repo, branch, files, message)
+        files = serialize_course_for_sync(course)
+        sha = _commit_files(integration, course.git_repo, branch, files, message) if files else ""
     except CourseGitServiceError as exc:
         course.git_last_sync_error = str(exc)[:512]
         course.save(update_fields=["git_last_sync_error"])
@@ -408,7 +455,8 @@ def flush_due_course_syncs(creator, *, limit: int = 3) -> int:
             with transaction.atomic():
                 locked = (
                     Course.objects.select_for_update()
-                    .filter(pk=course.pk, git_pending_since__isnull=False)
+                    .filter(pk=course.pk, creator_id=creator, git_sync_enabled=True,
+                            git_pending_since=course.git_pending_since)
                     .first()
                 )
                 if locked is None:

@@ -1,12 +1,15 @@
 import json
+import re
+from unittest.mock import Mock, patch
+from urllib.parse import parse_qs, urlsplit
 from datetime import datetime, timezone as dt_timezone
 
 from django.contrib.auth.models import User
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from rest_framework.authtoken.models import Token
 from rest_framework.test import APIClient
 
-from .models import Creator, user_profile_path
+from .models import Creator, GithubIntegration, user_profile_path
 
 
 class CreatorModelTests(TestCase):
@@ -117,6 +120,12 @@ class SettingsApiTests(TestCase):
         self.assertIn('api_base_url', response.json())
 
 
+@override_settings(
+    GITHUB_DATA_SYNC_APP_CLIENT_ID="test-app",
+    GITHUB_DATA_SYNC_APP_CLIENT_SECRET="test-app-secret",
+    GITHUB_DATA_SYNC_APP_INSTALL_URL="https://github.com/apps/test-app/installations/new",
+    ROOT_URLCONF="notechondria.urls",
+)
 class GithubSyncTests(TestCase):
     """Coverage for the experimental GitHub data-sync feature
     (`creators.services.github_sync`, `GithubSync*ApiView`)."""
@@ -142,73 +151,167 @@ class GithubSyncTests(TestCase):
         self.assertEqual(resp.status_code, 200)
         self.assertFalse(resp.json()['connected'])
 
-    def test_callback_upserts_by_installation_id(self):
-        from creators.models import GithubIntegration
+    def _state(self):
+        body = self.client_api.get("/api/v1/integrations/github/status/").json()
+        return parse_qs(urlsplit(body["install_url"]).query)["state"][0]
 
-        self._auth()
-        resp = self.client_api.post(
-            '/api/v1/integrations/github/callback/',
-            {
-                'installation_id': '12345',
-                'account_login': 'octocat',
-                'repo_full_name': 'octocat/notes-backup',
-                'repo_default_branch': 'main',
-            },
-            format='json',
-        )
-        self.assertEqual(resp.status_code, 200)
-        self.assertTrue(resp.json()['connected'])
-        # Re-POST with new repo: should update existing row, not duplicate.
-        resp = self.client_api.post(
-            '/api/v1/integrations/github/callback/',
-            {
-                'installation_id': '12345',
-                'repo_full_name': 'octocat/notes-backup-2',
-            },
-            format='json',
-        )
-        self.assertEqual(resp.status_code, 200)
-        self.assertEqual(
-            GithubIntegration.objects.filter(creator=self.creator).count(),
-            1,
-        )
-        self.assertEqual(
-            GithubIntegration.objects.get(creator=self.creator).repo_full_name,
-            'octocat/notes-backup-2',
+    def _connect(self, **kwargs):
+        return self.client_api.post(
+            "/api/v1/integrations/github/callback/",
+            {"installation_id": "12345", **kwargs}, format="json",
         )
 
-    def test_status_view_after_callback_returns_repo(self):
+    def _authorize(self, state, installation_id="12345", owner=42, org_role=None):
+        installation = {
+            "id": int(installation_id),
+            "account": {"id": owner, "type": "User", "login": "octocat"},
+        }
+        exchange = Mock(status_code=200)
+        exchange.json.return_value = {"access_token": "ghu_fake"}
+        apps = Mock(status_code=200)
+        apps.json.return_value = {"installations": [installation]}
+        profile = Mock(status_code=200)
+        profile.json.return_value = {"id": 42}
+        if org_role:
+            installation["account"]["type"] = "Organization"
+            profile.json.return_value = {"state": "active", "role": org_role}
+        with patch("requests.post", return_value=exchange) as post, \
+             patch("requests.get", side_effect=[apps, profile]) as get:
+            response = self.client.get("/auth/github/callback", {
+                "code": "secret-auth-code", "installation_id": installation_id, "state": state,
+            })
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response["Cache-Control"], "no-store")
+        self.assertEqual(response["Referrer-Policy"], "no-referrer")
+        self.assertEqual(response["Cross-Origin-Opener-Policy"], "unsafe-none")
+        body = response.content.decode()
+        for secret in ("secret-auth-code", "test-app-secret", "ghu_fake"):
+            self.assertNotIn(secret, body)
+        for call in post.call_args_list + get.call_args_list:
+            self.assertFalse(call.kwargs["allow_redirects"])
+            self.assertIn("timeout", call.kwargs)
+        return json.loads(re.search(r'<script[^>]*id="reply"[^>]*>(.*?)</script>', body)[1])
+
+    def test_raw_install_ids_and_legacy_tokens_never_grant_access(self):
+        from creators.services.github_sync import GithubSyncError, installation_token
         self._auth()
-        self.client_api.post(
-            '/api/v1/integrations/github/callback/',
-            {
-                'installation_id': '12345',
-                'account_login': 'octocat',
-                'repo_full_name': 'octocat/notes-backup',
-            },
-            format='json',
+        self.assertEqual(self._connect(account_login="spoof").status_code, 400)
+        self.assertFalse(GithubIntegration.objects.exists())
+        old = GithubIntegration.objects.create(
+            creator=self.creator, installation_id="12345", access_token="stale",
+            access_token_expires_at=datetime(2099, 1, 1, tzinfo=dt_timezone.utc),
         )
-        resp = self.client_api.get('/api/v1/integrations/github/status/')
-        self.assertEqual(resp.status_code, 200)
-        body = resp.json()
-        self.assertTrue(body['connected'])
-        self.assertEqual(body['repo_full_name'], 'octocat/notes-backup')
+        self.assertFalse(self.client_api.get("/api/v1/integrations/github/status/").json()["connected"])
+        self.assertEqual(self.client_api.get("/api/v1/integrations/github/repos/").status_code, 400)
+        self.assertEqual(self._connect(repo_full_name="octocat/private").status_code, 400)
+        self.assertEqual(self.client_api.post("/api/v1/integrations/github/push/").status_code, 400)
+        with self.assertRaises(GithubSyncError):
+            installation_token(old)
+
+    def test_setup_only_callback_requires_oauth_and_redeems_once(self):
+        self._auth()
+        state = self._state()
+        response = self.client.get("/auth/github/callback", {
+            "state": state, "installation_id": "12345",
+        })
+        self.assertEqual(response.status_code, 302)
+        redirect = urlsplit(response["Location"])
+        self.assertEqual(redirect.netloc, "github.com")
+        params = parse_qs(redirect.query)
+        self.assertEqual(params["code_challenge_method"], ["S256"])
+        self.assertNotIn("test-app-secret", response["Location"])
+        self.assertFalse(GithubIntegration.objects.exists())
+        reply = self._authorize(params["state"][0])
+        self.assertEqual(reply["state"], state)
+        self.assertEqual(reply["installation_id"], "12345")
+        proof = reply["proof"]
+        self.assertEqual(self._connect(installation_id="9876", proof=proof).status_code, 400)
+        other = User.objects.create_user(username="other")
+        Creator.objects.create(user_id=other)
+        self.client_api.force_authenticate(other)
+        self.assertEqual(self._connect(proof=proof).status_code, 400)
+        self.client_api.force_authenticate(self.user)
+        self.assertEqual(self._connect(proof=proof, account_login="spoof").status_code, 200)
+        self.assertEqual(self._connect(proof=proof).status_code, 400)
+        body = self.client_api.get("/api/v1/integrations/github/status/").json()
+        self.assertEqual(body["installation_id"], "12345")
+        self.assertEqual(body["account_login"], "octocat")
+        self.assertNotIn("access_token", body)
+        self.assertNotIn(proof, json.dumps(body))
+
+    def test_wrong_owner_state_or_installation_does_not_connect(self):
+        self._auth()
+        state = self._state()
+        self.assertNotIn("proof", self._authorize(state, owner=7))
+        self.assertNotIn("proof", self._authorize("invalid-state"))
+        response = self.client.get("/auth/github/callback", {
+            "state": state, "installation_id": "456",
+        })
+        continued = parse_qs(urlsplit(response["Location"]).query)["state"][0]
+        self.assertNotIn("proof", self._authorize(continued))
+        self.assertFalse(GithubIntegration.objects.exists())
+
+    def test_org_member_cannot_claim_installation_and_admin_proof_expires(self):
+        from django.contrib.sessions.models import Session
+        self._auth()
+        self.assertNotIn("proof", self._authorize(self._state(), org_role="member"))
+        proof = self._authorize(self._state(), org_role="admin")["proof"]
+        Session.objects.filter(pk=proof).update(expire_date=datetime(2001, 1, 1, tzinfo=dt_timezone.utc))
+        self.assertEqual(self._connect(proof=proof).status_code, 400)
+        self.assertFalse(GithubIntegration.objects.exists())
+
+    def test_reauthorize_preserves_repo_and_reset_token_when_switching(self):
+        self._auth()
+        row = GithubIntegration.objects.create(
+            creator=self.creator, installation_id="12345",
+            repo_full_name="octocat/backup", access_token="stale", last_push_sha="before",
+        )
+        proof = self._authorize(self._state())["proof"]
+        self.assertEqual(self._connect(proof=proof).status_code, 200)
+        row.refresh_from_db()
+        self.assertTrue(row.installation_verified)
+        self.assertEqual(row.repo_full_name, "octocat/backup")
+        self.assertEqual(row.access_token, "")
+        self.assertEqual(self._connect(installation_id="456").status_code, 400)
+        proof = self._authorize(self._state(), installation_id="456")["proof"]
+        self.assertEqual(self._connect(installation_id="456", proof=proof).status_code, 200)
+        row.refresh_from_db()
+        self.assertEqual(row.repo_full_name, "")
+        self.assertEqual(row.last_push_sha, "")
+        self.assertEqual(row.access_token, "")
+
+    def test_backup_selection_requires_authorized_private_non_course_repository(self):
+        from courses.models import Course
+        self._auth()
+        row = GithubIntegration.objects.create(
+            creator=self.creator, installation_id="12345", installation_verified=True,
+        )
+        Course.objects.create(creator_id=self.creator, slug="course", title="Course", git_repo="Octocat/Course")
+        repos = [
+            {"full_name": "octocat/backup", "default_branch": "secure", "private": True},
+            {"full_name": "octocat/public", "default_branch": "main", "private": False},
+            {"full_name": "octocat/course", "default_branch": "main", "private": True},
+        ]
+        with patch("creators.services.github_sync.list_installation_repositories", return_value=repos):
+            for repo in ("octocat/unknown", "octocat/public", "octocat/course"):
+                self.assertEqual(self._connect(repo_full_name=repo).status_code, 400)
+            self.assertEqual(self._connect(
+                repo_full_name="Octocat/Backup", repo_default_branch="spoof",
+            ).status_code, 200)
+        row.refresh_from_db()
+        self.assertEqual(row.repo_full_name, "octocat/backup")
+        self.assertEqual(row.repo_default_branch, "secure")
+        self.assertEqual(GithubIntegration.objects.count(), 1)
 
     def test_disconnect_clears_integration(self):
-        from creators.models import GithubIntegration
-
         self._auth()
-        self.client_api.post(
-            '/api/v1/integrations/github/callback/',
-            {'installation_id': '99'},
-            format='json',
+        GithubIntegration.objects.create(
+            creator=self.creator, installation_id="99", installation_verified=True,
         )
         resp = self.client_api.delete('/api/v1/integrations/github/status/')
         self.assertEqual(resp.status_code, 200)
         self.assertFalse(resp.json()['connected'])
-        self.assertFalse(
-            GithubIntegration.objects.filter(creator=self.creator).exists()
-        )
+        self.assertFalse(GithubIntegration.objects.filter(creator=self.creator).exists())
 
     def test_jwt_signer_round_trips_with_test_keypair(self):
         """The JWT signer must produce a token verifiable by the public

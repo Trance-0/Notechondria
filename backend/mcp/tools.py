@@ -9,7 +9,7 @@ from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from courses.models import Course
 from notes.models import Note, NoteIndex, NoteAttachment, NoteVersion, RecycleBinEntry
-from notes.services import restore_note_version, snapshot_note_version
+from notes.services import assign_note_course, restore_note_version, snapshot_note_version
 from notechondria.utils import generate_unique_id
 from .protocol import register_tool
 
@@ -273,10 +273,8 @@ def _update_note(user, creator, params):
     if "is_public" in params:
         note.is_public = params["is_public"]
     if "course_id" in params:
-        if params["course_id"] is None:
-            note.course_id = None
-        else:
-            note.course_id = get_object_or_404(Course, pk=params["course_id"])
+        course_id = params["course_id"]
+        assign_note_course(note, get_object_or_404(Course, pk=course_id) if course_id is not None else None)
     note.last_edit = timezone.now()
     note.save()
     return _note_detail_payload(note)

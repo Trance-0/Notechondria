@@ -176,7 +176,7 @@ def _get_course(client: BackendClient, args: dict) -> Any:
 
 def _create_course(client: BackendClient, args: dict) -> Any:
     body = {"title": args["title"]}
-    for key in ("description", "icon"):
+    for key in ("description", "icon", "from_template", "template_locale"):
         if key in args and args[key] is not None:
             body[key] = args[key]
     return client.post("courses/", body)
@@ -200,7 +200,10 @@ def _get_course_git(client: BackendClient, args: dict) -> Any:
 
 
 def _import_course_git(client: BackendClient, args: dict) -> Any:
-    return client.post(f"courses/{int(args['course_id'])}/git/import/", {})
+    path = f"courses/{int(args['course_id'])}/git/import/"
+    if "revision" not in args:
+        return client.get(path)
+    return client.post(path, {"revision": args["revision"]})
 
 
 def _sync_course_git(client: BackendClient, args: dict) -> Any:
@@ -219,14 +222,19 @@ def _set_course_git(client: BackendClient, args: dict) -> Any:
 
 
 def _github_app_status(client: BackendClient, args: dict) -> Any:
-    return client.get("integrations/github/status/")
+    status = client.get("integrations/github/status/")
+    if not status.get("connected"):
+        return {"connected": False, "app_name": status.get("app_name", ""),
+                "next_step": "Authorize the GitHub App in Notechondria Settings."}
+    return {key: status.get(key) for key in (
+        "connected", "app_name", "installation_id", "account_login", "repo_full_name", "repo_default_branch",
+    )}
 
 
 def _connect_github_app(client: BackendClient, args: dict) -> Any:
     body = {"installation_id": args["installation_id"]}
-    for key in ("account_login", "repo_full_name", "repo_default_branch"):
-        if key in args and args[key] is not None:
-            body[key] = args[key]
+    if args.get("repo_full_name"):
+        body["repo_full_name"] = args["repo_full_name"]
     return client.post("integrations/github/callback/", body)
 
 
@@ -530,9 +538,10 @@ TOOLS: List[dict] = [
     },
     {
         "name": "create_course",
-        "description": "Create a course / category.",
+        "description": "Create a course. Set from_template to add two starter notes. Course metadata is public.",
         "inputSchema": _schema({
-            "title": _STR, "description": _STR, "icon": _INT,
+            "title": _STR, "description": _STR, "icon": _INT_NULL,
+            "from_template": _BOOL, "template_locale": {"type": "string", "enum": ["en", "zh"]},
         }, ["title"]),
         "handler": _create_course,
     },
@@ -562,16 +571,13 @@ TOOLS: List[dict] = [
     },
     {
         "name": "set_course_git",
-        "description": "Bind (or re-point / tune) a course's GitHub repo, "
-                       "or unlink it. The backend stays the source of "
-                       "truth; a bound course lazily commits/pushes after "
-                       "sync_timeout_minutes of no edits. Pass unlink=true "
-                       "to clear the binding. Owner-only.",
+        "description": "Bind a dedicated course repository or pass unlink=true to disconnect. "
+                       "Writes require sync_enabled=true, which also enables idle sync. Owner-only.",
         "inputSchema": _schema({
             "course_id": _INT,
             "repo": {"type": "string", "description": "GitHub full name 'owner/name'. Empty string clears the repo."},
             "branch": {"type": "string", "description": "Target branch (default 'main')."},
-            "sync_enabled": _BOOL,
+            "sync_enabled": {"type": "boolean", "description": "Enable manual and idle writes."},
             "sync_timeout_minutes": {"type": "integer", "description": "Idle minutes before an auto-sync fires (1-1440, default 5)."},
             "unlink": {"type": "boolean", "description": "If true, unlink the repo and disable sync."},
         }, ["course_id"]),
@@ -579,43 +585,36 @@ TOOLS: List[dict] = [
     },
     {
         "name": "import_course_git",
-        "description": "Pull the bound GitHub repo's markdown into this "
-                       "course's notes via the course-repo adapter "
-                       "(idempotent; notes matched by repo path). Course "
-                       "must be bound and the owner must have the GitHub "
-                       "App installed. Owner-only.",
-        "inputSchema": _schema({"course_id": _INT}, ["course_id"]),
+        "description": "Preview a bound course import. Review the counts, sections and warnings, "
+                       "then call again with the returned revision to apply. Owner-only.",
+        "inputSchema": _schema({
+            "course_id": _INT,
+            "revision": {"type": "string", "description": "Omit for preview. Supply the reviewed revision to apply."},
+        }, ["course_id"]),
         "handler": _import_course_git,
     },
     {
         "name": "sync_course_git",
-        "description": "Push this course's notes to its bound GitHub repo "
-                       "now (markdown only; note frontmatter preserved). "
-                       "Backend is the source of truth. Owner-only.",
+        "description": "Write mapped Markdown files permitted by the course configuration now. "
+                       "Requires sync_enabled=true and a verified GitHub App installation. Owner-only.",
         "inputSchema": _schema({"course_id": _INT}, ["course_id"]),
         "handler": _sync_course_git,
     },
     {
         "name": "github_app_status",
-        "description": "Show whether this account has the Notechondria "
-                       "GitHub App installed (the App token backs course "
-                       "import/sync). Returns connected, the install_url, "
-                       "and the linked installation id / account.",
+        "description": "Show whether this account has the Notechondria GitHub App installed "
+                       "and authorized through Settings. Returns the installation and account when connected.",
         "inputSchema": _schema({}),
         "handler": _github_app_status,
     },
     {
         "name": "connect_github_app",
-        "description": "Link a GitHub App installation to this account by "
-                       "its installation id (from the GitHub redirect after "
-                       "installing the App on a repo/org). Idempotent. This "
-                       "is how you 'bind the app to a repo' before "
-                       "import/sync.",
+        "description": "Check an existing installation authorized in Notechondria Settings. "
+                       "Optionally choose a separate backup repository from list_github_repos. "
+                       "Use set_course_git for a course.",
         "inputSchema": _schema({
-            "installation_id": {"type": "string", "description": "Installation id from the GitHub App install redirect."},
-            "account_login": {"type": "string", "description": "Owner login the App was installed on (optional)."},
-            "repo_full_name": {"type": "string", "description": "Default profile-sync repo 'owner/name' (optional)."},
-            "repo_default_branch": {"type": "string", "description": "Default branch (default 'main')."},
+            "installation_id": {"type": "string", "description": "Verified ID from github_app_status."},
+            "repo_full_name": {"type": "string", "description": "Profile backup repository owner/name."},
         }, ["installation_id"]),
         "handler": _connect_github_app,
     },
@@ -624,7 +623,7 @@ TOOLS: List[dict] = [
         "description": "List the repositories the linked GitHub App "
                        "installation can access (full_name, default_branch, "
                        "private). Use to confirm a repo is reachable before "
-                       "set_course_git. Requires connect_github_app first.",
+                       "set_course_git. Requires GitHub App authorization in Settings.",
         "inputSchema": _schema({}),
         "handler": _list_github_repos,
     },

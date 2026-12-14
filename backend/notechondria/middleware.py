@@ -104,11 +104,8 @@ class RequestTimingMiddleware:
 
         status = getattr(response, "status_code", 0)
         method = request.method or "?"
-        path = (
-            request.get_full_path()
-            if hasattr(request, "get_full_path")
-            else request.path
-        )
+        # OAuth callbacks carry authorization codes and state in the query.
+        path = request.path
 
         level, status_color = _level_for(status)
         if duration_ms >= _VERY_SLOW_MS:

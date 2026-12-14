@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "notechondria-mcp"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Standalone MCP server for Notechondria — talks to the backend over /api/v1 with an ntc_ API key."
 requires-python = ">=3.9"
 # No third-party runtime dependencies: the HTTP client uses urllib from
@@ -17,3 +17,6 @@ notechondria-mcp = "notechondria_mcp.__main__:main"
 
 [tool.setuptools]
 packages = ["notechondria_mcp"]
+
+[tool.setuptools.dynamic]
+version = {attr = "notechondria_mcp.__version__"}

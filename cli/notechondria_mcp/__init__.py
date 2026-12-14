@@ -10,4 +10,4 @@ Parity rule: every new tool must be added to BOTH this package and
 ``backend/mcp/tools.py`` (agent-oriented development).
 """
 
-__version__ = "0.1.0"
+__version__ = "0.1.204"

@@ -127,15 +127,21 @@ class OauthCallbackAppRoutingTests(TestCase):
     `_portal`), defaulting to the editor for legacy states."""
 
     def _get(self, state):
-        from django.test import RequestFactory
-        from . import api_views
-        request = RequestFactory().get(
-            '/auth/github/callback',
-            {'code': 'test-code', 'state': state},
-        )
-        response = api_views.oauth_callback(request, provider='github')
+        from unittest.mock import patch
+
+        with self.settings(ROOT_URLCONF='notechondria.urls'), patch('notechondria.middleware._access_logger.info') as log:
+            response = self.client.get('/auth/github/callback', {'code': 'test-code', 'state': state})
+        self.assertEqual(log.call_args.args[-1], '/auth/github/callback')
         self.assertEqual(response.status_code, 200)
         return response.content.decode()
+
+    def test_provider_login_and_registration_routes_are_retired(self):
+        from django.urls import Resolver404, resolve
+
+        for path in ('/auth/google/callback', '/creators/login/', '/api/v1/auth/register/',
+                     '/api/v1/auth/github/', '/api/v1/auth/google/', '/api/v1/auth/verify-email/'):
+            with self.subTest(path=path), self.assertRaises(Resolver404):
+                resolve(path, urlconf='notechondria.urls')
 
     def test_planner_suffix_routes_to_planner(self):
         body = self._get('app_planner')
@@ -153,3 +159,33 @@ class OauthCallbackAppRoutingTests(TestCase):
     def test_editor_suffix_routes_to_editor(self):
         body = self._get('app_editor')
         self.assertIn('/Notechondria/editor/', body)
+
+
+class UploadedMediaTests(TestCase):
+    def test_uploaded_document_is_sandboxed_locally_and_when_proxied(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from django.test import RequestFactory
+        from .api_views import media_serve
+
+        request = RequestFactory().get("/media/document.html")
+        with TemporaryDirectory() as root, self.settings(
+            MEDIA_ROOT=root, MEDIA_URL="https://files.example/"
+        ), patch("notechondria.api_views.http_requests.get") as get:
+            get.return_value.status_code = 200
+            get.return_value.content = b"remote"
+            get.return_value.headers = {"Content-Type": "text/html"}
+            for content in (b"remote", b"local"):
+                if content == b"local":
+                    Path(root, "document.html").write_bytes(content)
+                response = media_serve(request, "document.html")
+                try:
+                    self.assertEqual(response["X-Content-Type-Options"], "nosniff")
+                    self.assertIn("sandbox;", response["Content-Security-Policy"])
+                    self.assertIn("default-src 'none'", response["Content-Security-Policy"])
+                    data = b"".join(response.streaming_content) if response.streaming else response.content
+                    self.assertEqual(data, content)
+                finally:
+                    response.close()
+            get.assert_called_once()

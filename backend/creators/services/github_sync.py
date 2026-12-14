@@ -113,6 +113,17 @@ def _safe_json(value: Any) -> str:
 # ---------------------------------------------------------------------------
 
 
+def _portable_settings(value):
+    if isinstance(value, dict):
+        return {k: _portable_settings(v) for k, v in value.items()
+                if not any(part in k.lower().replace("_", "").replace("-", "") for part in
+                           ("token", "password", "secret", "privatekey", "apikey", "authorization",
+                            "sourceurl", "calendarurl", "feedurl", "credential", "cookie"))}
+    if isinstance(value, list):
+        return [_portable_settings(v) for v in value]
+    return value
+
+
 def _profile_files(creator: Creator) -> list[_RepoFile]:
     user = creator.user_id
     creator_payload = {
@@ -135,9 +146,9 @@ def _profile_files(creator: Creator) -> list[_RepoFile]:
     settings_payload = {}
     if creator.app_settings_json:
         try:
-            settings_payload = json.loads(creator.app_settings_json)
+            settings_payload = _portable_settings(json.loads(creator.app_settings_json))
         except (ValueError, TypeError):
-            settings_payload = {"_invalid_json": creator.app_settings_json}
+            settings_payload = {}
     return [
         _RepoFile("profile/creator.json", _safe_json(creator_payload).encode("utf-8")),
         _RepoFile(
@@ -382,7 +393,8 @@ def _planner_files(creator: Creator) -> list[_RepoFile]:
             "id": f.id,
             "title": f.title,
             "source_kind": f.source_kind,
-            "source_url": f.source_url or "",
+            # Subscription URLs can contain bearer credentials.
+            "source_url": "",
             "is_enabled": f.is_enabled,
             "course_id": f.course_id_id,
             "last_sync": _utc_iso(f.last_sync),
@@ -410,14 +422,10 @@ def _readme(creator: Creator) -> _RepoFile:
     body = (
         f"# Notechondria backup for {user.username}\n\n"
         f"Last sync: {_utc_iso(now())}\n\n"
-        "This repository is a machine-readable export of all "
-        "user-owned text and metadata held by Notechondria for this "
-        "account. Static assets (avatars, attachments, cover images) "
-        "are referenced by URL but stored on the Notechondria CDN; "
-        "they are NOT included in this repo.\n\n"
-        "The schema is documented in `manifest.json`. To restore: "
-        "follow `docs/integrations/github-sync.md` in the upstream "
-        "Notechondria repo.\n"
+        "This private backup includes your profile, settings, courses and active notes. "
+        "Check manifest.json for the exported files, include_assets and skipped_assets. "
+        "Keep a separate copy of any media referenced only by URL.\n\n"
+        "See [Restore a backup](https://trance-0.github.io/Notechondria/docs/integrations/github-sync.html).\n"
     )
     return _RepoFile("README.md", body.encode("utf-8"))
 
@@ -537,79 +545,48 @@ def _refresh_installation_token(integration: GithubIntegration) -> str:
             "Backend.Creators.GithubSync/refresh_token — "
             "GITHUB_DATA_SYNC_APP_CLIENT_ID is not configured."
         )
+    failure = "GitHub sync unavailable: Backend.Creators.GithubSync/refresh_token — "
     try:
         app_jwt = _build_app_jwt(client_id, pem)
-    except Exception as exc:  # noqa: BLE001
-        raise GithubSyncError(
-            "GitHub sync unavailable: "
-            "Backend.Creators.GithubSync/refresh_token — "
-            f"failed to sign App JWT (check PEM format): {exc}."
-        )
-    url = f"{GITHUB_API}/app/installations/{integration.installation_id}/access_tokens"
-    headers = {
-        "Authorization": f"Bearer {app_jwt}",
-        "Accept": "application/vnd.github+json",
-        "X-GitHub-Api-Version": "2022-11-28",
-        "User-Agent": "notechondria-data-sync/0.1",
-    }
+    except Exception:
+        raise GithubSyncError(failure + "check the App signing key.") from None
     try:
-        resp = requests.post(url, headers=headers, timeout=15)
-    except requests.RequestException as exc:
-        raise GithubSyncError(
-            "GitHub sync aborted: "
-            "Backend.Creators.GithubSync/refresh_token — "
-            f"network error contacting GitHub: {exc}."
+        response = requests.post(
+            f"{GITHUB_API}/app/installations/{integration.installation_id}/access_tokens",
+            headers=_github_headers(app_jwt), timeout=15, allow_redirects=False,
         )
-    if resp.status_code >= 400:
-        # Avoid leaking the JWT or PEM in the message; only surface
-        # GitHub's status + truncated body.
-        body = (resp.text or "")[:200]
-        raise GithubSyncError(
-            "GitHub sync rejected: "
-            "Backend.Creators.GithubSync/refresh_token — "
-            f"GitHub returned {resp.status_code} on installation "
-            f"{integration.installation_id}: {body}."
-        )
-    data = resp.json() or {}
-    token = data.get("token") or ""
-    expires_at_raw = data.get("expires_at") or ""
-    if not token:
-        raise GithubSyncError(
-            "GitHub sync rejected: "
-            "Backend.Creators.GithubSync/refresh_token — "
-            "GitHub response did not include an installation token."
-        )
-    expires_at = None
-    if expires_at_raw:
-        try:
-            # GitHub returns RFC3339 with `Z` suffix; convert to UTC datetime.
-            expires_at = datetime.fromisoformat(
-                expires_at_raw.replace("Z", "+00:00")
-            )
-        except ValueError:
-            expires_at = None
+        if response.status_code != 201:
+            raise GithubSyncError(failure + f"GitHub returned {response.status_code}.")
+        data = response.json()
+        token = data["token"]
+        expires = datetime.fromisoformat(data["expires_at"].replace("Z", "+00:00"))
+        if not isinstance(token, str) or not token or (expires - now()).total_seconds() <= 60:
+            raise ValueError
+    except (requests.RequestException, ValueError, KeyError, TypeError, AttributeError):
+        raise GithubSyncError(failure + "GitHub did not issue a usable token.") from None
+    # A disconnect or switch during the network request invalidates this write.
+    if not GithubIntegration.objects.filter(
+        pk=integration.pk, installation_id=integration.installation_id, installation_verified=True,
+    ).update(access_token=token, access_token_expires_at=expires, updated_at=now()):
+        raise GithubSyncError(failure + "the installation changed. Reconnect in Settings.")
     integration.access_token = token
-    integration.access_token_expires_at = expires_at
-    integration.save(
-        update_fields=[
-            "access_token",
-            "access_token_expires_at",
-            "updated_at",
-        ]
-    )
+    integration.access_token_expires_at = expires
     return token
 
 
 def _ensure_token(integration: GithubIntegration) -> str:
+    if not integration.installation_verified or not GithubIntegration.objects.filter(
+        pk=integration.pk, installation_verified=True, installation_id=integration.installation_id,
+        access_token=integration.access_token,
+    ).exists():
+        raise GithubSyncError(
+            "GitHub sync unavailable: Backend.Creators.GithubSync/authorize — "
+            "authorize the installation in Settings."
+        )
     expires = integration.access_token_expires_at
-    if (
-        integration.access_token
-        and expires is not None
-        and (expires - now()).total_seconds() > 60
-    ):
+    if integration.access_token and expires and (expires - now()).total_seconds() > 60:
         return integration.access_token
-    token = _refresh_installation_token(integration)
-    return token
+    return _refresh_installation_token(integration)
 
 
 # Public wrappers so sibling services (e.g. the course-git binding) can
@@ -630,32 +607,29 @@ def list_installation_repositories(integration: GithubIntegration) -> list[dict]
     Raises ``GithubSyncError`` on token/network/HTTP failure. Shared by the
     REST repo-picker and the MCP ``list_github_repos`` tool so both stay in
     lockstep."""
-    import requests as http_requests
-
     token = _ensure_token(integration)
     headers = _github_headers(token)
     repos: list[dict] = []
     page = 1
     while True:
         try:
-            resp = http_requests.get(
+            resp = requests.get(
                 f"{GITHUB_API}/installation/repositories",
-                headers=headers,
-                params={"per_page": 100, "page": page},
-                timeout=15,
+                headers=headers, params={"per_page": 100, "page": page},
+                timeout=15, allow_redirects=False,
             )
-        except http_requests.RequestException as exc:
-            raise GithubSyncError(
-                f"network error contacting GitHub: {exc}."
-            ) from exc
-        if resp.status_code >= 400:
-            raise GithubSyncError(f"GitHub returned {resp.status_code}.")
-        chunk = (resp.json() or {}).get("repositories") or []
+            if resp.status_code != 200:
+                raise GithubSyncError(f"GitHub returned {resp.status_code}.")
+            chunk = resp.json()["repositories"]
+            if not isinstance(chunk, list) or not all(isinstance(row, dict) for row in chunk):
+                raise ValueError
+        except (requests.RequestException, KeyError, TypeError, ValueError):
+            raise GithubSyncError("GitHub did not return a repository list.") from None
         for repo in chunk:
             repos.append({
                 "full_name": repo.get("full_name", ""),
                 "default_branch": repo.get("default_branch", "main"),
-                "private": bool(repo.get("private", False)),
+                "private": repo.get("private") is True,
             })
         if len(chunk) < 100:
             break
@@ -698,6 +672,21 @@ def _orphan_asset_deletions(
     return deletions
 
 
+def backup_repository(integration: GithubIntegration, repo: str) -> dict:
+    """Recheck visibility on every push, including previously selected repos."""
+    from courses.models import Course
+
+    reason = "Backup blocked: Backend.Creators.GithubSync/backup — "
+    if not repo:
+        raise GithubSyncError(reason + "no repository selected on this installation.")
+    if Course.objects.filter(creator_id=integration.creator, git_repo__iexact=repo).exists():
+        raise GithubSyncError(reason + "choose a separate repository for course files and account backups.")
+    for item in list_installation_repositories(integration):
+        if item["full_name"].lower() == repo.lower() and item["private"] is True:
+            return item
+    raise GithubSyncError(reason + "choose an accessible private repository for account backups.")
+
+
 def commit_and_push(
     integration: GithubIntegration,
     files: list[_RepoFile],
@@ -725,53 +714,31 @@ def commit_and_push(
     materialized tree is byte-identical to what is already published
     (no empty commit).
     """
+    target = backup_repository(integration, integration.repo_full_name)
+    repo = target["full_name"]
+    branch = target["default_branch"]
+    if branch != integration.repo_default_branch:
+        raise GithubSyncError("Backup blocked: Backend.Creators.GithubSync/backup — "
+                              "the default branch changed. Select the repository again.")
     token = _ensure_token(integration)
-    repo = integration.repo_full_name
-    if not repo:
-        raise GithubSyncError(
-            "GitHub sync rejected: "
-            "Backend.Creators.GithubSync/commit_and_push — "
-            "no repository selected on this installation."
-        )
-    branch = integration.repo_default_branch or "main"
     headers = _github_headers(token)
     git_base = f"{GITHUB_API}/repos/{repo}/git"
 
-    def _get(url: str):
+    def _request(send, url, **kwargs):
+        failure = "GitHub sync rejected: Backend.Creators.GithubSync/commit_and_push — "
         try:
-            resp = requests.get(url, headers=headers, timeout=30)
-        except requests.RequestException as exc:
-            raise GithubSyncError(
-                "GitHub sync aborted: "
-                "Backend.Creators.GithubSync/commit_and_push — "
-                f"network error contacting GitHub: {exc}."
-            ) from exc
-        if resp.status_code >= 400:
-            raise GithubSyncError(
-                "GitHub sync rejected: "
-                "Backend.Creators.GithubSync/commit_and_push — "
-                f"GitHub returned {resp.status_code} reading "
-                f"{url.rsplit('/git/', 1)[-1]}."
-            )
-        return resp.json()
+            response = send(url, headers=headers, allow_redirects=False, **kwargs)
+            if not 200 <= response.status_code < 300:
+                raise GithubSyncError(failure + f"GitHub returned {response.status_code}.")
+            return response.json()
+        except (requests.RequestException, ValueError):
+            raise GithubSyncError(failure + "GitHub request failed.") from None
 
-    def _post(url: str, payload: dict):
-        try:
-            resp = requests.post(url, headers=headers, json=payload, timeout=60)
-        except requests.RequestException as exc:
-            raise GithubSyncError(
-                "GitHub sync aborted: "
-                "Backend.Creators.GithubSync/commit_and_push — "
-                f"network error contacting GitHub: {exc}."
-            ) from exc
-        if resp.status_code >= 400:
-            raise GithubSyncError(
-                "GitHub sync rejected: "
-                "Backend.Creators.GithubSync/commit_and_push — "
-                f"GitHub returned {resp.status_code} on "
-                f"{url.rsplit('/git/', 1)[-1]}: {resp.text[:200]}"
-            )
-        return resp.json()
+    def _get(url):
+        return _request(requests.get, url, timeout=30)
+
+    def _post(url, payload):
+        return _request(requests.post, url, json=payload, timeout=60)
 
     ref = _get(f"{git_base}/ref/heads/{branch}")
     head_sha = (ref.get("object") or {}).get("sha") or ""
@@ -876,26 +843,7 @@ def commit_and_push(
             "Backend.Creators.GithubSync/commit_and_push — "
             "GitHub did not return a commit sha."
         )
-    try:
-        upd = requests.patch(
-            f"{git_base}/refs/heads/{branch}",
-            headers=headers,
-            json={"sha": new_sha},
-            timeout=30,
-        )
-    except requests.RequestException as exc:
-        raise GithubSyncError(
-            "GitHub sync aborted: "
-            "Backend.Creators.GithubSync/commit_and_push — "
-            f"network error updating branch '{branch}': {exc}."
-        ) from exc
-    if upd.status_code >= 400:
-        raise GithubSyncError(
-            "GitHub sync rejected: "
-            "Backend.Creators.GithubSync/commit_and_push — "
-            f"GitHub returned {upd.status_code} updating branch "
-            f"'{branch}': {upd.text[:200]}"
-        )
+    _request(requests.patch, f"{git_base}/refs/heads/{branch}", json={"sha": new_sha}, timeout=30)
     return new_sha
 
 
@@ -916,7 +864,7 @@ def push_user_data(
     exist (deleted client-side). The live set is this creator's current,
     non-soft-deleted notes — exactly what the export materializes."""
     integration = getattr(creator, "github_integration", None)
-    if integration is None:
+    if integration is None or not integration.installation_verified:
         raise GithubSyncError(
             "GitHub sync unavailable: "
             "Backend.Creators.GithubSync/push_user_data — "
@@ -934,34 +882,26 @@ def push_user_data(
             ).values_list("uuid", flat=True)
         }
     started = time.monotonic()
-    sha = ""
+    # A concurrent disconnect or repository change must not attach this
+    # push's metadata to the replacement target.
+    selected = GithubIntegration.objects.filter(
+        pk=integration.pk, installation_id=integration.installation_id,
+        repo_full_name=integration.repo_full_name,
+        repo_default_branch=integration.repo_default_branch,
+    )
     try:
         sha = commit_and_push(
             integration, files, force=force, prune_asset_uuids=prune_asset_uuids
         )
     except GithubSyncError as exc:
-        integration.last_error = str(exc)
-        integration.save(update_fields=["last_error", "updated_at"])
+        selected.update(last_error=str(exc), updated_at=now())
         raise
-    integration.last_push_at = now()
-    integration.last_push_sha = sha
-    integration.last_error = ""
-    integration.save(
-        update_fields=[
-            "last_push_at",
-            "last_push_sha",
-            "last_error",
-            "updated_at",
-        ]
-    )
+    selected.update(last_push_at=now(), last_push_sha=sha, last_error="", updated_at=now())
     duration = time.monotonic() - started
     logger.info(
         "Pushed user data to GitHub: "
         "Backend.Creators.GithubSync/push_user_data — "
-        "creator=%s repo=%s files=%d include_assets=%s prune_orphans=%s "
-        "sha=%s duration=%.2fs.",
-        creator.user_id.username,
-        integration.repo_full_name,
+        "files=%d include_assets=%s prune_orphans=%s sha=%s duration=%.2fs.",
         len(files),
         include_assets,
         prune_orphans,

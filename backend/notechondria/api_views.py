@@ -1,11 +1,9 @@
 import datetime as _dt
-import json
 import logging
 import os
 import subprocess
 from pathlib import Path
 from typing import Optional
-from urllib.parse import urlencode
 
 import requests as http_requests
 from django.conf import settings
@@ -315,197 +313,58 @@ def api_server_error(request):
     return HttpResponseServerError("Internal server error.")
 
 
-def _oauth_result_page(title, message, success=True):
-    """Return a minimal HTML page that shows an OAuth result and auto-closes."""
-    colour = "#16a34a" if success else "#dc2626"
-    icon = "\u2714" if success else "\u2716"  # ✔ or ✖
-    return HttpResponse(
-        f"""<!DOCTYPE html>
-<html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>{title}</title>
-<style>
-  body {{ font-family: system-ui, sans-serif; display: flex;
-         justify-content: center; align-items: center; min-height: 100vh;
-         margin: 0; background: #f8fafc; color: #1e293b; }}
-  .card {{ text-align: center; padding: 2rem 3rem; border-radius: 16px;
-           background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.1); }}
-  .icon {{ font-size: 3rem; color: {colour}; }}
-  h1 {{ font-size: 1.25rem; margin: .75rem 0 .5rem; }}
-  p {{ color: #64748b; margin: 0; }}
-  .hint {{ margin-top: 1rem; font-size: .85rem; color: #94a3b8; }}
-</style></head><body>
-<div class="card">
-  <div class="icon">{icon}</div>
-  <h1>{title}</h1>
-  <p>{message}</p>
-  <p class="hint">You can close this tab and return to the app.</p>
-</div></body></html>""",
-        content_type="text/html",
-    )
+@require_GET
+def oauth_callback(request):
+    """Complete GitHub App installation and return to the initiating app."""
+    from django.core.signing import BadSignature
+    from django.http import HttpResponseRedirect
+    from django.utils.html import json_script
+    from creators.services.github_install import authorize_install
 
-
-def oauth_callback(request, provider):
-    """Handle GET redirect from Google / GitHub after the user authorises.
-
-    For login / register flows the view redirects to the frontend app with the
-    ``code`` and ``state`` query parameters so the SPA can exchange them.
-
-    For bind flows (``state`` ends with ``_bind``) the backend exchanges the
-    code itself and renders a static success / failure page.
-
-    0.1.120: structured info logs at every branch. The earlier "user
-    suddenly logged out after GitHub repo link, no logs on backend"
-    symptom came from this view being silent on the success path while
-    the SPA's cold-boot post-redirect raced an expired Casdoor JWT —
-    making it look like the auth pipeline was broken. With these
-    logs plus the GithubSyncCallbackApiView entry/exit lines, an
-    operator can pin the failure to either the redirect leg
-    (``oauth_callback`` recorded entry) or the SPA-side install POST
-    (``GithubSync/install_callback`` recorded entry).
-    """
-    code = request.GET.get("code", "")
+    origin = os.getenv("FRONTEND_ORIGIN", "").rstrip("/")
     state = request.GET.get("state", "")
-    error = request.GET.get("error", "")
-    installation_id = request.GET.get("installation_id", "")
-    setup_action = request.GET.get("setup_action", "")
+    app = next((name for name in ("portal", "planner") if state.endswith("_" + name)), "editor")
+    home = f"{origin}/Notechondria/{app}/"
 
-    logger.info(
-        "OAuth callback received: "
-        "Backend.Notechondria.OAuth/callback — "
-        "provider=%s state=%r has_code=%s installation_id=%r "
-        "setup_action=%r error=%r.",
-        provider,
-        state,
-        bool(code),
-        installation_id,
-        setup_action,
-        error,
-    )
-
-    if error:
-        logger.warning(
-            "OAuth callback rejected by provider: "
-            "Backend.Notechondria.OAuth/callback — "
-            "provider=%s error=%s.",
-            provider, error,
-        )
-        return _oauth_result_page(
-            "Authentication failed",
-            f"The provider returned an error: {error}",
-            success=False,
-        )
-
-    if not code:
-        # GitHub App install callbacks may arrive without a `code` when
-        # the user only adjusted an existing installation (no fresh OAuth
-        # exchange happened). Fall through to the redirect branch so the
-        # SPA can read `installation_id` from the query string and
-        # finish wiring up the integration.
-        if provider == "github" and installation_id:
-            logger.info(
-                "OAuth callback (GitHub install-only, no code): "
-                "Backend.Notechondria.OAuth/callback — "
-                "installation_id=%s setup_action=%s.",
-                installation_id, setup_action,
-            )
-        else:
-            logger.warning(
-                "OAuth callback missing code: "
-                "Backend.Notechondria.OAuth/callback — "
-                "provider=%s state=%r.",
-                provider, state,
-            )
-            return _oauth_result_page(
-                "Authentication failed",
-                "No authorisation code received from the provider.",
-                success=False,
-            )
-
-    # Determine the frontend origin to redirect to.
-    frontend_origin = os.getenv("FRONTEND_ORIGIN", "").rstrip("/")
-
-    # 0.1.128: route the same-tab fallback back to the app that
-    # started the flow. The SPA appends `_editor` / `_planner` /
-    # `_portal` to `state` (mirroring the `_bind` suffix convention);
-    # GitHub App installs round-trip `state` to this callback. Flows
-    # that predate the suffix (or strip it) keep the historical
-    # editor default. The popup path posts back to `window.opener`
-    # and never navigates, so this only matters when the popup was
-    # blocked or a legacy same-tab flow is in use.
-    frontend_path = "/Notechondria/editor/"
-    for app_key in ("editor", "planner", "portal"):
-        if state.endswith(f"_{app_key}"):
-            frontend_path = f"/Notechondria/{app_key}/"
-            break
-    if frontend_origin:
-        redirect_target = f"{frontend_origin}{frontend_path}"
+    try:
+        result = authorize_install(request.GET)
+    except (BadSignature, KeyError, TypeError, ValueError, http_requests.RequestException):
+        # Never echo provider errors, codes or response bodies.
+        result = {}
+    if isinstance(result, str):
+        response = HttpResponseRedirect(result)
     else:
-        # Fallback: same origin (Docker Compose where gateway routes everything)
-        redirect_target = frontend_path
-
-    forward = {"code": code, "state": state}
-    if installation_id:
-        forward["installation_id"] = installation_id
-    if setup_action:
-        forward["setup_action"] = setup_action
-    params = urlencode(forward)
-    redirect_url = f"{redirect_target}?{params}"
-    logger.info(
-        "OAuth callback redirecting to SPA: "
-        "Backend.Notechondria.OAuth/callback — "
-        "provider=%s target=%s forward_keys=%s.",
-        provider,
-        redirect_target,
-        ",".join(forward.keys()),
-    )
-
-    # 0.1.120: dual-mode response.
-    # - Popup-mode (the new GitHub-install flow opens this URL via
-    #   `window.open(...)` and stays loaded in the parent SPA): the
-    #   page detects `window.opener`, posts the OAuth params back to
-    #   the parent, and closes itself. The parent SPA never reloads,
-    #   so its in-memory auth state survives — fixing the "user
-    #   suddenly logged out after GH App link" bug.
-    # - Same-tab fallback (legacy callers, plus Casdoor login flows
-    #   that aren't routed through a popup): meta-refresh + replace
-    #   to the SPA route as before, so existing flows keep working.
-    forward_json = json.dumps({k: v for k, v in forward.items()})
-    return HttpResponse(
-        f"""<!DOCTYPE html>
-<html lang="en"><head><meta charset="utf-8">
-<title>Completing sign-in…</title>
-<style>
-  body {{ font-family: system-ui, sans-serif; display: flex;
-         justify-content: center; align-items: center; min-height: 100vh;
-         margin: 0; background: #f8fafc; color: #1e293b; }}
-</style></head><body>
-<p>Finishing up…</p>
+        payload = json_script({"type": "gh-install", **result}, "reply")
+        target = json_script({"origin": origin, "home": home}, "target")
+        response = HttpResponse(f"""<!doctype html><meta charset="utf-8">
+<title>Notechondria</title>{payload}{target}
 <script>
-(function () {{
-  var payload = Object.assign({{type: "gh-install"}}, {forward_json});
-  // Popup mode: the SPA opened this window with `window.open(...)`.
-  // Posting back lets the parent finish the install without losing
-  // its in-memory auth state. We close ourselves immediately after
-  // the postMessage so the parent's UI takes back focus.
-  if (window.opener && !window.opener.closed) {{
-    try {{ window.opener.postMessage(payload, "*"); }} catch (e) {{}}
-    try {{ window.close(); }} catch (e) {{}}
-    return;
-  }}
-  // Same-tab fallback: redirect to the SPA route as before.
-  window.location.replace({redirect_url!r});
-}})();
-</script>
-<noscript>
-<meta http-equiv="refresh" content="0;url={redirect_url}">
-</noscript>
-</body></html>""",
-        content_type="text/html",
-    )
+history.replaceState(null, "", location.pathname);
+const reply = JSON.parse(document.getElementById("reply").textContent);
+const target = JSON.parse(document.getElementById("target").textContent);
+if (window.opener && !window.opener.closed) {{
+  window.opener.postMessage(reply, target.origin || location.origin);
+  window.close();
+}} else {{
+  location.replace(target.home);
+}}
+</script>Return to Notechondria to finish connecting GitHub.""")
+    # Keep the popup's opener when the frontend and API use separate origins.
+    response["Cross-Origin-Opener-Policy"] = "unsafe-none"
+    response["Cache-Control"] = "no-store"
+    response["Referrer-Policy"] = "no-referrer"
+    return response
 
 
 def media_serve(request, path):
+    # Treat uploads as untrusted even when a browser opens one as a page.
+    response = _media_response(request, path)
+    response["X-Content-Type-Options"] = "nosniff"
+    response["Content-Security-Policy"] = "sandbox; default-src 'none'; style-src 'unsafe-inline'"
+    return response
+
+
+def _media_response(request, path):
     """Serve media files: try local disk first, proxy to R2 if configured.
 
     When Cloudflare R2 is the storage backend the API rewrites media URLs to

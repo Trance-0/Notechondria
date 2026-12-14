@@ -267,10 +267,8 @@ class GithubIntegration(models.Model):
     host (avatars, attachments, cover images) are referenced by URL or
     UUID; their bytes stay on our CDN and are not committed.
 
-    Only the install id, the chosen repo, and last-sync metadata live
-    here. The OAuth access token is held by the Django installation
-    and not re-encrypted at rest beyond what the DB layer already
-    provides; treat this row as a sensitive credential record.
+    The OAuth user token is never persisted. Only GitHub-verified
+    installations can issue or use a cached installation token.
     """
 
     creator = models.OneToOneField(
@@ -282,6 +280,7 @@ class GithubIntegration(models.Model):
         max_length=64,
         help_text="GitHub App installation id returned by the install callback.",
     )
+    installation_verified = models.BooleanField(default=False)
     account_login = models.CharField(
         max_length=80, blank=True, default="",
         help_text="GitHub account login that owns the installation.",

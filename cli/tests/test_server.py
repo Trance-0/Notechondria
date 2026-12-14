@@ -131,6 +131,20 @@ class ToolRegistryTests(unittest.TestCase):
         call_tool(fake, "empty_recycle_bin", {})
         self.assertEqual(fake.calls[-1][:2], ("DELETE", "notes/deleted/empty/"))
 
+    def test_create_course_from_template(self):
+        fake = FakeClient()
+        data = {"title": "Physics", "from_template": True, "template_locale": "zh"}
+        call_tool(fake, "create_course", data)
+        self.assertEqual(fake.calls, [("POST", "courses/", data)])
+
+    def test_import_course_git_previews_before_applying_revision(self):
+        path = "courses/9/git/import/"
+        fake = FakeClient({("GET", path): {"revision": "abc123"}})
+        preview = call_tool(fake, "import_course_git", {"course_id": 9})
+        self.assertEqual(fake.calls, [("GET", path, None)])
+        call_tool(fake, "import_course_git", {"course_id": 9, "revision": preview["revision"]})
+        self.assertEqual(fake.calls[-1], ("POST", path, {"revision": "abc123"}))
+
     def test_get_course_git_dispatches_to_get(self):
         fake = FakeClient()
         call_tool(fake, "get_course_git", {"course_id": 9})
@@ -155,18 +169,27 @@ class ToolRegistryTests(unittest.TestCase):
         self.assertEqual(fake.calls[-1][:2], ("DELETE", "courses/9/git/"))
 
     def test_github_app_status_gets_status(self):
-        fake = FakeClient()
-        call_tool(fake, "github_app_status", {})
+        fake = FakeClient({("GET", "integrations/github/status/"): {
+            "connected": False, "install_url": "browser-only",
+        }})
+        status = call_tool(fake, "github_app_status", {})
+        self.assertNotIn("install_url", status)
+        self.assertIn("Settings", status["next_step"])
         self.assertEqual(fake.calls[-1][:2], ("GET", "integrations/github/status/"))
 
-    def test_connect_github_app_posts_installation(self):
+    def test_connect_github_app_sends_only_verified_id_and_backup_choice(self):
         fake = FakeClient()
-        call_tool(fake, "connect_github_app",
-                  {"installation_id": "12345", "account_login": "Nesbitt-bot"})
+        data = {"installation_id": "12345", "repo_full_name": "me/backup"}
+        call_tool(fake, "connect_github_app", {
+            **data, "account_login": "someone", "repo_default_branch": "other", "proof": "browser-only",
+        })
         method, path, body = fake.calls[-1]
         self.assertEqual((method, path), ("POST", "integrations/github/callback/"))
-        self.assertEqual(body["installation_id"], "12345")
-        self.assertEqual(body["account_login"], "Nesbitt-bot")
+        self.assertEqual(body, data)
+        specs = {tool["name"]: tool["inputSchema"] for tool in tool_specs()}
+        self.assertEqual(set(specs["connect_github_app"]["properties"]), set(data))
+        self.assertEqual(specs["import_course_git"]["required"], ["course_id"])
+        self.assertIn("revision", specs["import_course_git"]["properties"])
 
     def test_list_github_repos_gets_repos(self):
         fake = FakeClient()

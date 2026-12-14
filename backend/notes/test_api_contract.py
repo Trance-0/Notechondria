@@ -5,7 +5,7 @@ the shapes of the hand-written fixtures in
 `frontend/notechondria_shared/test/fixtures/api_v1/`. This test sends each
 fixture's request to the real views and fails when a key or a JSON type
 differs from the fixture. It also writes every live answer under
-`backend/build/contract_responses/`, which the backend-tests workflow
+`backend/build/contract_responses/`, which Jenkins
 uploads, so a fixture can be refreshed from CI without a local backend.
 
 Keys starting with `_` are fixture metadata. `_setup` names the seed data,

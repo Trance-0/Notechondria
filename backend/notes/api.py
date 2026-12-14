@@ -12,7 +12,7 @@ from notechondria.utils import generate_unique_id
 from courses.models import Course
 from .mark_down_parser import clean_block_string
 from .models import Note, NoteAttachment, NoteBlock, NoteVersion, NoteIndex, RecycleBinEntry
-from .services import note_markdown, restore_note_version, snapshot_note_version
+from .services import assign_note_course, note_markdown, restore_note_version, snapshot_note_version
 
 from .api_common import (
     BlockWriteSerializer,
@@ -153,7 +153,7 @@ class NoteListCreateApiView(APIView):
         if existing is not None:
             note = existing
             note.deleted_at = None
-            note.course_id = course
+            assign_note_course(note, course)
             note.title = serializer.validated_data["title"]
             note.description = serializer.validated_data.get("description") or ""
             note.is_public = serializer.validated_data.get("is_public", False)
@@ -279,7 +279,7 @@ class NoteDetailApiView(APIView):
                 setattr(note, field, serializer.validated_data[field])
         if "course_id" in serializer.validated_data:
             course_id = serializer.validated_data["course_id"]
-            note.course_id = get_object_or_404(Course, pk=course_id) if course_id else None
+            assign_note_course(note, get_object_or_404(Course, pk=course_id) if course_id else None)
         if "content" in serializer.validated_data:
             note.content = serializer.validated_data["content"]
         note.save()
@@ -414,7 +414,7 @@ class NoteByUuidApiView(APIView):
                 setattr(note, field, serializer.validated_data[field])
         if "course_id" in serializer.validated_data:
             course_id = serializer.validated_data["course_id"]
-            note.course_id = get_object_or_404(Course, pk=course_id) if course_id else None
+            assign_note_course(note, get_object_or_404(Course, pk=course_id) if course_id else None)
         if "content" in serializer.validated_data:
             note.content = serializer.validated_data["content"]
         note.save()
@@ -491,7 +491,12 @@ class NoteBlocksApiView(APIView):
             )
         serializer = BlockWriteSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        next_index = NoteIndex.objects.filter(note_id=note).count()
+        indexes = NoteIndex.objects.filter(note_id=note)
+        next_index = indexes.count()
+        if not next_index and note.content:
+            # Older repository imports have Markdown but no block index.
+            create_blocks_from_markdown(note, note.creator_id, note.content)
+            next_index = indexes.count()
         block = NoteBlock.objects.create(
             creator_id=note.creator_id,
             note_id=note,

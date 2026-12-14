@@ -12,8 +12,7 @@ This module is intentionally free of Django imports so it can be unit
 tested on plain dicts and reused by the import endpoint, the lazy-sync
 engine, and the Veronica-7 migration script.
 
-v1 scope: **markdown only** (``.md``). MDX (``.mdx``) is deferred — such
-files are skipped and reported in ``warnings`` (see docs/TODO.md).
+Markdown and MDX are handled as text. Never evaluate imports, JSX or expressions.
 """
 
 from __future__ import annotations
@@ -25,6 +24,23 @@ from typing import Optional
 import yaml
 
 CONFIG_FILENAME = "notechondria.course.yaml"
+CONTENT_EXTENSIONS = (".md", ".mdx")
+
+
+def valid_course_repo(repo):
+    return (
+        re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?/[A-Za-z0-9._-]+", repo)
+        and not repo.endswith(("/.", "/.."))
+    )
+
+
+def valid_branch(branch):
+    return (
+        re.fullmatch(r"[\w-][\w./-]*", branch) and ".." not in branch
+        and not branch.startswith("-") and not branch.endswith(".")
+        and all(p and not p.startswith(".") and not p.endswith(".lock") for p in branch.split("/"))
+    )
+
 
 # Per-framework defaults so a repo can opt in with a one-line
 # ``preset: vitepress`` (or no config at all — see infer_preset). Each
@@ -54,17 +70,16 @@ _BASE_CONFIG: dict = {
     "course": {"title": "", "slug": "", "description": ""},
     "content": {
         "root": ".",
-        "include": ["**/*.md"],
+        "include": ["**/*.md", "**/*.mdx"],
         "exclude": ["**/node_modules/**", ".git/**"],
         "module_depth": 1,
-        "index_names": ["index.md", "README.md"],
+        "index_names": ["index.md", "README.md", "index.mdx", "README.mdx"],
         "title_from": ["frontmatter", "h1", "filename"],
         "order_keys": ["sidebar_position", "order", "nav_order"],
     },
     "sync": {
-        # Which files the lazy-sync may overwrite. Markdown only for now;
-        # anything not matched here is never written.
-        "write": ["**/*.md"],
+        # Relative to the same content root as the reader.
+        "write": ["**/*.md", "**/*.mdx"],
     },
 }
 
@@ -114,16 +129,23 @@ def load_course_config(
     user: dict = {}
     if config_text and config_text.strip():
         loaded = yaml.safe_load(config_text)
-        if isinstance(loaded, dict):
-            user = loaded
+        if not isinstance(loaded, dict):
+            raise ValueError("Expected a course configuration object.")
+        user = loaded
     preset = user.get("preset") or infer_preset(paths or [])
     if preset not in PRESETS:
         preset = "custom"
     config = _deep_merge(_BASE_CONFIG, PRESETS[preset])
     config["preset"] = preset
     config = _deep_merge(config, user)
-    # Course identity fallbacks.
-    course = config["course"]
+    # A malformed override must not accidentally permit more writes.
+    if not isinstance(config["content"]["root"], str):
+        raise ValueError("Expected a course content root.")
+    for patterns in (config["content"]["include"], config["content"]["exclude"], config["sync"]["write"]):
+        if not isinstance(patterns, list) or not all(isinstance(p, str) for p in patterns):
+            raise ValueError("Expected a list of course file globs.")
+    # Copy the nested defaults before seeding a repo-specific identity.
+    course = config["course"] = dict(config["course"])
     if not course.get("title"):
         course["title"] = _humanize(repo_name.split("/")[-1]) if repo_name else "Course"
     if not course.get("slug"):
@@ -174,11 +196,11 @@ def parse_frontmatter(text: str) -> tuple[dict, str]:
     if not match:
         return {}, text or ""
     try:
-        meta = yaml.safe_load(match.group(1)) or {}
+        meta = yaml.safe_load(match.group(1))
     except yaml.YAMLError:
-        meta = {}
+        return {}, text
     if not isinstance(meta, dict):
-        meta = {}
+        return {}, text
     return meta, text[match.end():]
 
 
@@ -266,17 +288,34 @@ def _rel_under_root(path: str, root: str) -> Optional[str]:
     return None
 
 
+def safe_course_path(path):
+    return (
+        path and len(path) <= 512 and path.endswith(CONTENT_EXTENSIONS)
+        and not path.startswith("/") and "\\" not in path and ":" not in path
+        and not any(part.startswith(".") for part in path.split("/"))
+        and posixpath.normpath(path) == path and path.isprintable()
+    )
+
+
+def content_path(path, config, *, write=False):
+    """Resolve a managed file under the shared read and write filters."""
+    content = config["content"]
+    rel = _rel_under_root(path, content["root"]) if safe_course_path(path) else None
+    if not rel or not _match_any(rel, content["include"]) or _match_any(rel, content["exclude"]):
+        return None
+    if write and not _match_any(rel, config["sync"]["write"]):
+        return None
+    return rel
+
+
 def parse_course_repo(files: dict[str, str], config: dict) -> dict:
     """Turn a ``{repo_path: text}`` map + a resolved config into a course
     structure: modules (grouped by the ``module_depth``-th path segment
     under the content root), each with ordered notes. Non-markdown and
-    excluded files are ignored; ``.mdx`` is skipped and reported."""
+    excluded files are ignored."""
     content = config["content"]
-    root = content.get("root", ".")
-    include = content.get("include", ["**/*.md"])
-    exclude = content.get("exclude", [])
     module_depth = int(content.get("module_depth", 1) or 1)
-    index_names = content.get("index_names", ["index.md", "README.md"])
+    index_names = content.get("index_names", ["index.md", "README.md", "index.mdx", "README.mdx"])
     title_from = content.get("title_from", ["frontmatter", "h1", "filename"])
     order_keys = content.get("order_keys", ["sidebar_position", "order", "nav_order"])
 
@@ -285,17 +324,8 @@ def parse_course_repo(files: dict[str, str], config: dict) -> dict:
     modules: dict[str, dict] = {}
 
     for path in sorted(files):
-        if path.endswith(".mdx"):
-            warnings.append(f"skipped MDX (unsupported in v1): {path}")
-            continue
-        if not path.endswith(".md"):
-            continue
-        rel = _rel_under_root(path, root)
-        if rel is None or rel == "":
-            continue
-        if not _match_any(rel, include):
-            continue
-        if exclude and _match_any(rel, exclude):
+        rel = content_path(path, config)
+        if not rel:
             continue
         text = files[path]
         meta, body = parse_frontmatter(text)

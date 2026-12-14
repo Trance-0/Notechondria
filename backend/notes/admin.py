@@ -36,6 +36,11 @@ class NoteAdmin(admin.ModelAdmin):
     readonly_fields = ("date_created", "last_edit", "uuid", "sharing_id")
     inlines = [NoteBlockInline, NoteVersionInline]
 
+    def save_model(self, request, obj, form, change):
+        if change and "course_id" in form.changed_data:
+            obj.git_path = None
+        super().save_model(request, obj, form, change)
+
     @admin.display(description="Owner", ordering="creator_id__user_id__first_name")
     def owner_name(self, obj):
         if not obj.creator_id:

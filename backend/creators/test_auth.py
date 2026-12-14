@@ -2,6 +2,7 @@ from django.contrib.auth.models import User
 from django.test import TestCase
 from rest_framework.authtoken.models import Token
 from rest_framework.test import APIClient
+from .casdoor_auth import _resolve_existing_user
 from .models import Creator
 
 
@@ -114,12 +115,11 @@ class CasdoorAuthTests(TestCase):
         chooses bind-vs-create. (This test asserted the opposite
         before 0.1.127; it had been failing since the 0.1.118
         behavior change.)"""
-        from creators.casdoor_auth import _resolve_user
         existing = User.objects.create_user(
             username='legacy', email='legacy@example.com', password='pw',
         )
         Creator.objects.create(user_id=existing)
-        resolved = _resolve_user({
+        resolved = _resolve_existing_user({
             'id': 'casdoor-uid-1',
             'email': 'legacy@example.com',
             'name': 'legacy-from-casdoor',
@@ -131,9 +131,8 @@ class CasdoorAuthTests(TestCase):
     def test_resolve_user_no_longer_auto_provisions(self):
         """0.1.118 retired auto-provisioning: an unknown sub resolves
         to None (LinkChallenge path) instead of creating a User row."""
-        from creators.casdoor_auth import _resolve_user
         before = User.objects.count()
-        resolved = _resolve_user({
+        resolved = _resolve_existing_user({
             'id': 'casdoor-uid-2',
             'email': 'fresh@example.com',
             'name': 'fresh',
@@ -144,18 +143,36 @@ class CasdoorAuthTests(TestCase):
         self.assertEqual(User.objects.count(), before)
 
     def test_resolve_user_fast_path_matches_linked_sub(self):
-        from creators.casdoor_auth import _resolve_user
         linked = User.objects.create_user(
             username='linked', email='linked@example.com', password='pw',
         )
         Creator.objects.create(user_id=linked, casdoor_sub='casdoor-uid-3')
-        resolved = _resolve_user({'id': 'casdoor-uid-3'})
+        resolved = _resolve_existing_user({'id': 'casdoor-uid-3'})
         self.assertIsNotNone(resolved)
         self.assertEqual(resolved.pk, linked.pk)
 
     def test_resolve_user_returns_none_without_sub(self):
-        from creators.casdoor_auth import _resolve_user
-        self.assertIsNone(_resolve_user({'email': 'noid@example.com'}))
+        self.assertIsNone(_resolve_existing_user({'email': 'noid@example.com'}))
+
+    def test_migration_uses_current_profile_fields(self):
+        from io import StringIO
+        from unittest.mock import Mock
+        from creators.management.commands.migrate_users_to_casdoor import Command
+
+        user = User.objects.create_user(username="migrate", email="migrate@example.com")
+        creator = Creator.objects.create(
+            user_id=user, display_name="Reader", avatar_url="https://example.com/image.png",
+        )
+        command = Command(stdout=StringIO())
+        sdk = Mock()
+        sdk.get_user_by_email.return_value = {"id": "existing"}
+        params = dict(sdk=sdk, creator=creator, user=user, password="unused")
+        command._upsert_casdoor_user(**params, dry_run=True)
+        self.assertFalse(sdk.mock_calls)
+        command._upsert_casdoor_user(**params, dry_run=False)
+        profile = sdk.update_user.call_args.args[0]
+        self.assertEqual(profile.displayName, creator.display_name)
+        self.assertEqual(profile.avatar, creator.avatar_url)
 
     def test_bind_endpoint_requires_auth(self):
         resp = self.client_api.post(
@@ -686,9 +703,34 @@ class GithubSyncPushConflictTests(TestCase):
         self.user = U.objects.create_user(username='sync@example.com', password='pw')
         self.creator = C.objects.create(user_id=self.user)
         self.integration = GithubIntegration.objects.create(
-            creator=self.creator, installation_id='inst-sync',
+            creator=self.creator, installation_verified=True, installation_id='inst-sync',
             repo_full_name='octo/backup', repo_default_branch='main',
         )
+
+    def test_backup_cannot_share_an_active_course_repository(self):
+        from courses.models import Course
+        from creators.services.github_sync import GithubSyncError, commit_and_push
+        Course.objects.create(creator_id=self.creator, slug="linked", title="Linked", git_repo="Octo/Backup")
+        with self.assertRaisesRegex(GithubSyncError, "separate repository"):
+            commit_and_push(self.integration, self._files())
+
+    def test_backup_stops_if_a_private_repository_became_public(self):
+        from unittest.mock import patch
+        from creators.services.github_sync import GithubSyncError, commit_and_push
+        with patch('creators.services.github_sync.list_installation_repositories',
+                   return_value=[{'full_name': 'octo/backup', 'private': False}]), \
+             self.assertRaisesRegex(GithubSyncError, 'private repository'):
+            commit_and_push(self.integration, self._files(), force=True)
+
+    def test_backup_settings_exclude_credentials_and_private_urls(self):
+        from creators.services.github_sync import _profile_files
+        self.creator.app_settings_json = (
+            '{"theme":"blue","auth":{"access_token":"sensitive","apiKey":"sensitive"},'
+            '"feeds":[{"source_url":"sensitive"}]}'
+        )
+        exported = next(f.content_bytes for f in _profile_files(self.creator) if f.path == 'profile/settings.json')
+        self.assertNotIn(b"sensitive", exported)
+        self.assertIn(b"blue", exported)
 
     def _files(self):
         from creators.services.github_sync import _RepoFile
@@ -703,14 +745,16 @@ class GithubSyncPushConflictTests(TestCase):
                 self._p, self.status_code, self.text = payload, status, ''
             def json(self): return self._p
 
-        def get(url, headers=None, timeout=None, params=None):
+        def get(url, headers=None, timeout=None, params=None, allow_redirects=False):
+            if url.endswith('/installation/repositories'):
+                return R({'repositories': [{'full_name': 'octo/backup', 'private': True, 'default_branch': 'main'}]})
             if '/git/ref/heads/' in url:
                 return R({'object': {'sha': head_sha}})
             if '/git/commits/' in url:
                 return R({'tree': {'sha': 'basetree'}})
             return R({}, 404)
 
-        def post(url, headers=None, json=None, timeout=None):
+        def post(url, headers=None, json=None, timeout=None, allow_redirects=False):
             calls['posts'].append(url)
             if url.endswith('/git/blobs'):
                 return R({'sha': 'blob1'})
@@ -720,7 +764,7 @@ class GithubSyncPushConflictTests(TestCase):
                 return R({'sha': 'commit-new'})
             return R({}, 404)
 
-        def patch(url, headers=None, json=None, timeout=None):
+        def patch(url, headers=None, json=None, timeout=None, allow_redirects=False):
             calls['patches'].append(url)
             return R({})
 

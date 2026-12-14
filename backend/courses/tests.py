@@ -119,7 +119,7 @@ class CourseRepoAdapterTests(TestCase):
             "docs/cv/foundations/filters.md": "---\nsidebar_position: 2\n---\n# Filters\nb",
             "docs/dnn/basics/mlp.md": "# MLP\nbody",
             "docs/about.md": "# About\ntop-level",
-            "docs/guide.mdx": "# MDX guide",  # skipped in v1
+            "docs/guide.mdx": "# MDX guide\n<Quiz answer={42} />",
         }
 
     def test_infers_vitepress_and_ignores_framework_files(self):
@@ -139,9 +139,9 @@ class CourseRepoAdapterTests(TestCase):
         self.assertNotIn("docs/.vitepress/config.mts", seen)
         self.assertNotIn(".github/workflows/deploy.yml", seen)
         self.assertNotIn("README.md", seen)
-        # MDX is skipped with a warning (deferred to a later version).
-        self.assertNotIn("docs/guide.mdx", seen)
-        self.assertTrue(any("MDX" in w for w in result["warnings"]))
+        self.assertIn("docs/guide.mdx", seen)
+        guide = next(n for m in result["modules"] for n in m["notes"] if n["path"].endswith(".mdx"))
+        self.assertEqual(guide["markdown"], files["docs/guide.mdx"])
 
     def test_groups_modules_and_titles_and_orders(self):
         from courses.course_repo import load_course_config, parse_course_repo
@@ -157,7 +157,7 @@ class CourseRepoAdapterTests(TestCase):
         self.assertEqual(cv_titles[0], "Computer Vision")
         self.assertEqual(cv_titles[1], "Filters")
         self.assertEqual(cv_titles[2], "Feature Detection")
-        self.assertEqual(result["note_count"], 5)
+        self.assertEqual(result["note_count"], 6)
 
     def test_explicit_config_overrides_preset(self):
         from courses.course_repo import load_course_config, parse_course_repo
@@ -200,15 +200,20 @@ class CommitFilesGitDataApiTests(TestCase):
         creator = Creator.objects.create(user_id=user)
         from creators.models import GithubIntegration
         return GithubIntegration.objects.create(
-            creator=creator, installation_id="inst-commit",
+            creator=creator, installation_id="inst-commit", installation_verified=True,
         )
 
     def test_single_commit_for_many_files(self):
+        import base64
         from unittest import mock
         import courses.git_service as git_service
 
         integration = self._integration()
         files = {f"docs/n{i}.md": f"# N{i}\nbody" for i in range(50)}
+        allowed = set(files)
+        files.update(dict.fromkeys(("README.md", "docs/read-only.md", "docs/n99.md",
+                                   "docs/removed.md", "docs/n-link.md"), "excluded"))
+        config = b"content:\n  root: docs\n  exclude: [n99.md]\nsync:\n  write: ['n*.md']\n"
 
         gets, posts, patches = [], [], []
 
@@ -218,6 +223,13 @@ class CommitFilesGitDataApiTests(TestCase):
                 return _FakeResp(200, {"object": {"sha": "basecommit"}})
             if "/git/commits/" in url:
                 return _FakeResp(200, {"tree": {"sha": "basetree"}})
+            if "/git/trees/basetree" in url:
+                tree = [{"path": p, "type": "blob"} for p in files if p not in ("docs/removed.md", "docs/n-link.md")]
+                tree.append({"path": "docs/n-link.md", "type": "blob", "mode": "120000"})
+                tree.append({"path": "notechondria.course.yaml", "type": "blob", "sha": "config"})
+                return _FakeResp(200, {"tree": tree})
+            if "/git/blobs/config" in url:
+                return _FakeResp(200, {"encoding": "base64", "content": base64.b64encode(config)})
             return _FakeResp(404, {})
 
         def fake_post(url, headers=None, json=None, timeout=None):
@@ -250,7 +262,17 @@ class CommitFilesGitDataApiTests(TestCase):
         self.assertEqual(len(patches), 1)
         # The single tree POST carries all 50 files on top of the base tree.
         self.assertEqual(tree_posts[0][1]["base_tree"], "basetree")
-        self.assertEqual(len(tree_posts[0][1]["tree"]), 50)
+        self.assertEqual({e["path"] for e in tree_posts[0][1]["tree"]}, allowed)
+        self.assertEqual(set(files), allowed)
+
+    def test_invalid_write_settings_never_enable_sync(self):
+        from courses.course_repo import content_path, load_course_config
+
+        config = load_course_config("sync:\n  write: []")
+        self.assertEqual(content_path("x.md", config), "x.md")
+        self.assertIsNone(content_path("x.md", config, write=True))
+        with self.assertRaises(ValueError):
+            load_course_config("sync:\n  write: '**/*.md'")
 
     def test_no_commit_when_nothing_changed(self):
         from unittest import mock
@@ -264,6 +286,8 @@ class CommitFilesGitDataApiTests(TestCase):
                 return _FakeResp(200, {"object": {"sha": "basecommit"}})
             if "/git/commits/" in url:
                 return _FakeResp(200, {"tree": {"sha": "basetree"}})
+            if "/git/trees/basetree" in url:
+                return _FakeResp(200, {"tree": [{"path": p, "type": "blob"} for p in files]})
             return _FakeResp(404, {})
 
         posted = []

@@ -19,8 +19,7 @@ urlpatterns = [
     path('handshake/', api_views.handshake, name="handshake-root"),
     path('api/v1/', include(('notechondria.api_urls', 'api'), namespace='api')),
     path('mcp/', include('mcp.urls')),
-    path('auth/google/callback', api_views.oauth_callback, {'provider': 'google'}, name="google-oauth-callback"),
-    path('auth/github/callback', api_views.oauth_callback, {'provider': 'github'}, name="github-oauth-callback"),
+    path('auth/github/callback', api_views.oauth_callback, name="github-oauth-callback"),
     path('admin/', admin.site.urls),
     path(
         "favicon.ico",

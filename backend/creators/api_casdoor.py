@@ -10,8 +10,8 @@ from .utils import ensure_creator
 from .api import auth_payload, logger
 
 # ---------------------------------------------------------------------------
-# Casdoor: the only auth surface as of 0.1.106. All session lifecycle,
-# password reset, and signup happen on `auth.trance-0.com`.
+# Casdoor owns signup and password recovery. Existing accounts also
+# have a local password fallback in creators.api.
 # ---------------------------------------------------------------------------
 
 
@@ -84,15 +84,7 @@ class CasdoorUnlinkApiView(APIView):
 class CasdoorBindApiView(APIView):
     """Link a Casdoor identity to the *currently* signed-in user.
 
-    The exchange flow on `/auth/casdoor/exchange/` resolves identity
-    via `Creator.casdoor_sub` → email-iexact → auto-provision; this
-    endpoint is the manual override for users who want to link a
-    Casdoor account *to their existing account* without going through
-    the email match (e.g. when the Casdoor email differs).
-
-    Wire shape:
-
-    - Auth: standard ``Authorization: Bearer <casdoor-jwt>``.
+    - Auth: an existing DRF token or ``Authorization: Bearer <casdoor-jwt>``.
     - Body: ``{"code": "<casdoor-authz-code>"}``.
     - Returns the standard ``auth_payload`` shape on success.
     - 409 when the Casdoor `sub` is already linked to a different

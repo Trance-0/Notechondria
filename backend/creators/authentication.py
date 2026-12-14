@@ -5,10 +5,8 @@
     ``Authorization: Bearer ntc_<32-hex>``. Lookup hashes the key
     and matches ``Creator.api_key_hash``.
 
-The legacy ``MultiSessionAuthentication`` was removed in 0.1.106 along
-with the ``creators.Session`` model — Casdoor JWTs are now the only
-user-facing credential, validated by
-``creators.casdoor_auth.CasdoorJWTAuthentication``.
+Casdoor verifies user JWTs. DRF's stock token authenticator handles
+the permanent local password fallback.
 """
 
 import hashlib

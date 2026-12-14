@@ -22,7 +22,7 @@ from .api_common import (
     active_subscription_map,
     append_course_operation,
     course_sort_key,
-    unique_course_slug,
+    visible_course_notes,
 )
 
 logger = logging.getLogger("notechondria.notes")
@@ -117,6 +117,7 @@ class CourseListApiView(APIView):
             ).data
         )
 
+    @transaction.atomic
     def post(self, request):
         if not request.user.is_authenticated:
             return Response(
@@ -180,14 +181,7 @@ class CourseListApiView(APIView):
             course = existing
             response_status = status.HTTP_200_OK
         else:
-            course = Course.objects.create(
-                creator_id=creator,
-                client_course_id=client_course_id,
-                slug=unique_course_slug(title, fallback="local-course"),
-                title=title,
-                description=description,
-                icon=icon,
-            )
+            course = serializer.save(creator_id=creator)
             response_status = status.HTTP_201_CREATED
         subscription_map = active_subscription_map(creator)
         return Response(
@@ -495,13 +489,29 @@ class CourseGitBindingApiView(APIView):
         return Response(unlink_course_git(creator, course))
 
 
+class CourseExportApiView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request, course_id):
+        from courses.course_package import course_files
+
+        course = get_object_or_404(Course, pk=course_id, creator_id__user_id=request.user)
+        return Response({"files": course_files(course)})
+
+
 class CourseGitImportApiView(APIView):
     """Owner-only: pull the bound repo's markdown into this course's notes
     via the course-repo adapter. Idempotent (notes matched by git_path)."""
 
     permission_classes = [permissions.IsAuthenticated]
 
+    def get(self, request, course_id):
+        return self._import(request, course_id, preview=True)
+
     def post(self, request, course_id):
+        return self._import(request, course_id, preview=False)
+
+    def _import(self, request, course_id, *, preview):
         from courses.git_service import CourseGitServiceError, import_course_from_repo
 
         creator = ensure_creator(request.user)
@@ -515,7 +525,9 @@ class CourseGitImportApiView(APIView):
                 status=status.HTTP_403_FORBIDDEN,
             )
         try:
-            summary = import_course_from_repo(course)
+            summary = import_course_from_repo(
+                course, preview=preview, revision=request.data.get("revision"),
+            )
         except CourseGitServiceError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(summary)
@@ -613,20 +625,7 @@ class CourseNotesApiView(APIView):
         # 0.1.188: imported courses read top-to-bottom. `sort_order` is 0
         # for natively-created notes, so those still fall back to pure
         # recency via the secondary key (unchanged behaviour).
-        notes = (
-            course.notes.filter(deleted_at__isnull=True)
-            .select_related("course_id", "creator_id__user_id")
-            .order_by("sort_order", "-last_edit")
-        )
-        if (
-            not request.user.is_authenticated
-            or course.creator_id is None
-            or course.creator_id.user_id_id != request.user.id
-        ):
-            # Non-owners only see notes flagged ``is_public=True``.
-            # Pre-0.1.83 promoted "default-course" notes to the public
-            # feed; that rule was removed there and never reinstated.
-            notes = notes.filter(is_public=True)
+        notes = visible_course_notes(course, request.user).order_by("sort_order", "-last_edit")
         # 0.1.185: lazy loading for large (e.g. git-imported) courses.
         # With `limit` the response is a page envelope; without it the
         # legacy bare list is preserved so older clients keep working.
