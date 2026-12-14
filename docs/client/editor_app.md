@@ -1,176 +1,46 @@
 # Editor app (`frontend/editor_app/`)
 
-Offline-first markdown note editor. One of three standalone Flutter apps
-that share the same Notechondria backend.
+Use [Editor](https://trance-0.github.io/Notechondria/editor/) to write Markdown, add attachments and organize drafts into categories. Use the [Library](planner_app.md) for course collections or [Portal](portal_app.md) to discover public writing and publish short posts.
 
-Related: [planner_app](planner_app.md), [portal_app](portal_app.md),
-[server/backend.md](../server/backend.md).
+## Write and find notes
 
-## Role
+- Start in **All Notes**. Choose a category to narrow the feed, or use the scope menu to show local drafts. Signed-in cloud users can also switch between personal, private and public notes.
+- Tap a card to read it. Choose the pencil on a draft or a note you own to edit. The editor supports plain text and live Markdown. Open note details to change metadata or inspect saved versions.
+- Tap the floating compose button for a new note. On phones it moves out of the way while the keyboard is open. Open the navigation drawer for categories and settings. On wider screens those controls stay in the sidebar.
+- Choose **Topics** to explore related writing. Tap a bookmark on a card or in the reader to save it. **History** lists recently opened notes on this device. Clearing it leaves the note's saved versions intact. See [reading history and bookmarks](notechondria_shared.md#reading-history-and-bookmarks).
 
-- Offline-capable authoring surface: notes, folders, tags, attachments.
-- Local persistence via `shared_preferences` + filesystem under
-  `SharedPreferences`-managed keys, so the app boots without network.
-- Long-lived archive client, not the archive authority. The app should
-  treat durable user writing as portable files first: GitHub-flavored
-  Markdown for prose, JSON/frontmatter for structured metadata, and
-  normal media files beside the entry. App databases, cloud sync, and
-  importers are adapters around that portable shape.
-- Optional cloud sync to Django when the user is signed in and the API
-  base URL passes the [handshake check](../server/backend.md#handshake).
-- Settings surface handles auth (login, register, OAuth with Google and
-  GitHub), API base URL, API key rotation, change-email, change-password,
-  identity-code verification, and theme.
+Categories correspond to courses. A note with no course appears in the uncategorized group. A signed-in migration moves notes from old owned `Inbox` categories into that group and removes the duplicate categories. Subscribing privately to a course keeps ownership with its author.
 
-## Portable diary format goal
+A copied Editor note link uses `#/notes/<uuid>`. Public notes can open read-only from a fresh browser. A private link still requires an account with access.
 
-The editor's compatibility target is a boring folder format that can be
-read without Notechondria:
+## Import and export
 
-```text
-journal/
-  2026/
-    2026-05-22/
-      entry.md
-      metadata.json
-      media/
-        IMG_001.heic
-        voice.m4a
-```
+| What you have | Where to start | Result |
+| --- | --- | --- |
+| One Markdown or text file | Use the upload icon in the feed or long-press compose. | A new note from `.md`, `.mdx`, `.markdown` or `.txt`. |
+| ZIP of Markdown files | Use the same upload control. | One note per readable Markdown or MDX entry. Other files, including media, are skipped. Repeating this import can create duplicates. |
+| Apple Journal ZIP | **Settings → Developer → Import Apple Journal ZIP** | The importer reads Markdown and JSON entries, stores referenced media locally and creates drafts in a new or existing local category. Review them before explicitly syncing. |
+| Device or managed folder backup | [Restore a `.nchron` archive](../export_format_v1.md) | Preview the source, destination and counts before replacing device data or restoring to an empty folder. |
+| A course you want to maintain in GitHub | [Course files and GitHub](../integrations/course-repo-format.md) | Create from the template, export a Markdown ZIP, commit it to a dedicated repository and link that repository to the cloud course. Preview changes before import. |
 
-`entry.md` renders as GitHub-flavored Markdown. Metadata belongs in
-YAML frontmatter and/or `metadata.json` so geodata, place names, weather,
-mood, tags, source app, media pointers, created/updated timestamps, and
-sync provenance remain structured instead of buried in prose. The format
-can support modern post/blog structure beyond simple Markdown, but should
-avoid opaque document containers such as DOCX or PDF as the canonical
-storage layer.
+To export a note, open it in the reader and choose **Options → Export markdown**. Save Markdown or a ZIP, optionally including metadata and other available notes in its category. For repeated imports from the same repository, use the course workflow so file paths can identify existing notes.
 
-Importer priority is one-way into local state first, with cloud sync
-remaining an explicit later user action. Apple Journal, GitJournal,
-Joplin, Obsidian, Day One, ZIP, JSONL, Git/WebDAV/S3/R2, and local
-folder flows should all map into or out of this same Markdown/JSON/media
-archive shape rather than becoming separate sources of truth.
+## Local storage
 
-The first Apple Journal importer phase is ZIP-only because Flutter web
-can reliably read one selected archive, while recursive folder reads
-need a desktop-only `dart:io` path. Settings -> Developer -> Import
-Apple Journal ZIP parses Markdown/JSON entries, stores referenced media
-in `LocalAttachmentStore`, writes GFM/frontmatter drafts into an
-existing or new local category, logs each import stage in the Debug log,
-and leaves cloud sync paused until the user explicitly runs Push local
--> cloud.
+The browser keeps local drafts, categories, settings, cache and logs in app-specific storage. The web attachment store uses IndexedDB. Clearing site data can erase drafts and attachments. Export a private backup before changing devices or clearing storage.
 
-Note URLs use `#/notes/<uuid>` so the copied link and the browser URL
-match the viewed note. Public UUID links render read-only when opened
-cold; private links keep the URL in place and show a sign-in prompt
-instead of redirecting back to the editor root.
-
-Legacy owned categories named `Inbox` are handled as a user-directed
-data migration. After a clean signed-in load, the editor offers to move
-their notes into a new category or remove the old category property so
-the notes fall into the uncategorized bucket. The backend already
-preserves notes on category deletion via `course_id = NULL`, so this
-flow does not require a schema migration.
-
-## Shape
-
-Self-contained Flutter workspace with its own
-`pubspec.yaml`, `lib/`, `web/`, `windows/`, `test/`, `Dockerfile`,
-`docker-compose.yml`, and `nginx/default.conf.template`. Navigation is
-constrained to `Learner / Settings` surfaces.
-
-### Library layout
-
-`frontend/editor_app/lib/` is a single Dart library (`part of
-notechondria_frontend`) split across these files:
-
-| File | Responsibility |
-| --- | --- |
-| `main.dart` | Library declaration, top-level `main()`, launches `NotechondriaApp` with `visibleIndices` for this app. |
-| `app_shell.dart` | The root widget + state: bootstraps local store, runs the settings-save flow, drives theme + API base URL, owns `_localSettings`, `_localDrafts`, `_localCourses`, `_localStats`, `_localCache`. Most feature logic now lives in `core/*.dart` extensions to keep the shell under the hard 1000-line ceiling. |
-| `core/client.dart` | `NotechondriaClient` interface and `HttpNotechondriaClient` HTTP implementation; holds the base URL, `verifyHandshake`, token auth, debug snapshots. |
-| `core/helpers.dart` | `_defaultApiBaseUrl`, `_kDefaultApiUrl` (compile-time via `--dart-define=DEFAULT_API_URL=...`), `_slugifyLocalText`, date helpers. |
-| `core/local_store.dart` | `_LocalAppStore.load/save*` — every SharedPreferences key the app persists (settings, drafts, courses, stats, cache, UI logs, session token). |
-| `core/url_strategy.dart` / `url_strategy_web.dart` | Path-URL strategy for web; conditional import keeps non-web builds pure Dart. |
-| `components/` | Shared UI: `navigation.dart`, `avatar.dart`, `debug_widgets.dart`, `error_state.dart`, `note_viewer.dart`, `splash_screen.dart` (Krebs-cycle animation). |
-| `modules/` | Feature screens: `learner.dart` (note list + editor), `settings.dart` (full account surface), plus stale copies of `front.dart`, `course.dart`, `activity.dart` that aren't on this app's nav but still compile. |
-
-### Local store
-
-`_LocalAppStore` in `core/local_store.dart` is the one place
-SharedPreferences reads/writes happen. Keys:
-
-- `settings` → `{api_base_url, theme_preset, theme_mode,
-  log_preferences, updated_at}` and related.
-- `drafts` → unsynced note drafts.
-- `courses` → cached course list.
-- `stats` → local counters (settings saves, sync count).
-- `cache` → `{front_page, courses}` snapshots used for offline renders.
-- `logs` → UI logs surfaced in the debug drawer.
-- `session` → `{token, user}` after login, cleared on logout.
-
-### Local folder mode (0.1.201)
-
-On desktop Chromium over https or `http://127.0.0.1`, signed-out
-Settings shows "Use a local folder (no account)". The picked folder
-becomes the editor's storage: `HttpNotechondriaClient` runs over the
-`LocalFolderController`'s `StorageModeClient`, and the shared in-page
-backend answers every `/api/v1` call from files in the folder (notes,
-categories, trash, history, snapshots, attachments, covers, avatar,
-sessions, search, front page, heatmap). Only "Check for updates" reaches
-the saved server, with no token. Firefox, Safari, and mobile show the
-option disabled with the 1.8 reason.
-
-- Wiring: `core/local_folder_connect.dart` (the `Editor.Startup/local_folder`
-  step, the folder session and connect-time move of browser drafts, the
-  verification rescan, the reconnect view, the status card);
-  `cloudOnly` gates on the cloud-only Settings controls;
-  `folderAwareImageProvider` for `nc-folder:` images.
-- Tests: `test/local_folder_smoke.dart` (registered from
-  `smoke_test.dart`, so CI runs it).
-- Design: [`development/local_folder_mode.md`](../development/local_folder_mode.md);
-  open items in [`TODO.md`](../TODO.md).
+On supported desktop browsers, signed-out **Settings → Use a local folder (no account)** lets you manage the files directly. The shared [folder implementation](../development/local_folder_mode.md) serves notes, attachments, covers, versions, trash and search from the chosen folder. Reconnect the same folder if the browser needs permission again. Direct folder-to-GitHub sync is deferred.
 
 ## API client contract
 
-`HttpNotechondriaClient` talks to `<base>/api/v1/...`. See
-[server/backend.md](../server/backend.md) for the endpoint list and
-response shapes.
+`lib/core/client.dart` defines the client interface. `lib/core/http_client.dart` handles the HTTP transport and checks the [backend handshake](../api/backend_api_spec.md#connection-and-authentication) before saving an API server change. Sign in with Casdoor or the existing-account password fallback.
 
-Key entry points:
+| Source under `lib/` | Responsibility |
+| --- | --- |
+| `app_shell.dart`, `core/build_helpers.dart` | Navigation, category selection, account and storage context |
+| `modules/learner.dart` | Combine visible local drafts with paginated notes and provide search, edit and sync actions to the shared feed |
+| `modules/note_editor.dart`, `modules/note_metadata.dart` | Writing, attachments, snapshots and version recovery |
+| `core/note_crud.dart`, `core/apple_journal_import.dart` | Individual note operations, Markdown import/export and Apple Journal import |
+| `core/local_store.dart`, `core/local_folder_connect.dart` | Device storage, folder connection, recovery and draft transfer |
 
-- `updateBaseUrl(String)` — mutate the in-memory base URL without
-  re-instantiating the client. Called when Settings persists a URL
-  change or when `_loadLocalState` boots a saved value.
-- `verifyHandshake(String)` — probes `<candidate>/handshake/`; see
-  [handshake](../server/backend.md#handshake). Settings-save refuses
-  to commit a URL that fails this check.
-- `login / register / verifyEmail / oauth...` — auth surface.
-- `getFrontPage / getCourses / getCourseNotes / getNote / updateNote`
-  — read/write data.
-
-- `subscribePrivateCourse` saves a foreign cloud course as a private
-  sidebar subscription without changing ownership or republishing it.
-
-## Build and deploy
-
-- Local dev: `flutter run -d chrome` from `frontend/editor_app/`.
-- Smoke test: `flutter test test/smoke_test.dart -r compact`.
-- GitHub Pages: built by
-  [`.github/workflows/frontend-pages.yml`](../../.github/workflows/frontend-pages.yml)
-  with `--base-href "/Notechondria/editor/" --no-web-resources-cdn`.
-- Self-hosted Docker: app-local `Dockerfile` + `docker-compose.yml`,
-  joined to the `NOTECHONDRIA_SHARED_NETWORK` so it resolves the
-  backend by its compose alias.
-
-## Known drift and open work
-
-See [index.md §6 "Open work / caution list"](../index.md#6-open-work--caution-list).
-In particular:
-
-- `app_shell.dart` remains above the 500-LOC target but below the
-  hard 1000-line ceiling from `AGENTS.md/AGENTS.md` section 1.6.
-- Stale modules `front.dart`, `course.dart`, `activity.dart`,
-  `learner.dart` that this app's `visibleIndices` doesn't use still
-  compile — deleting them needs the `app_shell.dart` mixin refactor.
+See the [shared package](notechondria_shared.md) for common UI, data handling and startup diagnostics.

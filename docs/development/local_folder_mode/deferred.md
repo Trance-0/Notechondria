@@ -1,12 +1,10 @@
 # Local folder storage mode: deferred items and follow-ups
 
 Part of the design in [`../local_folder_mode.md`](../local_folder_mode.md).
-The phase checklist (Phases 1 to 5, Q13, and the manual desktop Chrome
-checks) is in [`docs/TODO.md`](../../TODO.md) under "Local folder storage
-mode". These lists moved here from that section in 0.1.202 to keep
-`docs/TODO.md` under the 1000-line cap (AGENTS.md 1.6); the bullets are
-unchanged. "Above" and "below" in them refer to this file, and
-"## Planner" to `docs/TODO.md`.
+This file preserves review findings as recorded in their original rounds.
+Use [GitHub issues](https://github.com/Trance-0/Notechondria/issues) for
+current status and [the revision log](revision_log.md) for decisions.
+The Phase 3 documentation follow-up is [#43](https://github.com/Trance-0/Notechondria/issues/43).
 
 ## Review follow-ups, open items, and deferred lists
 
@@ -15,8 +13,8 @@ unchanged. "Above" and "below" in them refer to this file, and
   `showDirectoryPicker`, on both the semantics and the pointer path, in
   headless Chromium 131 (`unverified_and_sources.md` 11.1). The other
   spike items are on the manual list under "Deferred from Phase 2".
-- [x] Phase 1b review follow-ups (`.agents/tasks/phase1b-review.json`),
-  landed before Phase 2 shows the option (design `revision_log.md` 12.5):
+- [x] Phase 1b follow-ups landed before Phase 2 exposed the option.
+  See [revision log 12.5](revision_log.md).
   - P1B-1 (MEDIUM): note and course lookups read every note inside the
     lock. Lookups now go through the in-memory index (schema 2 holds the
     note summary fields) and re-read only the note served or rewritten.
@@ -34,9 +32,8 @@ unchanged. "Above" and "below" in them refer to this file, and
     7 s write start, and the transport R3 path.
   - P1A-7 (LOW): closed in 0.1.200; the `invalid to\u212Aen` test added,
     and overlapping sentinels are now broken too.
-- [x] Loop 2a review follow-ups (`.agents/tasks/review-2a.json`, design
-  `revision_log.md` 12.5; `review-2a-pass2.json` APPROVED and marks
-  L2A-1 to L2A-5 and L2A-7 fixed, with the residues listed below):
+- [x] Loop 2a follow-ups in [revision log 12.5](revision_log.md).
+  The second review confirmed fixes for L2A-1 through L2A-5 and L2A-7.
   - L2A-1 (MEDIUM): `index.json` was written only by scans and trusted
     on open, so a reload listed pre-edit rows. The in-memory index is now
     flushed to `index.json` 1 s after this tab's first write of a burst,
@@ -125,8 +122,9 @@ unchanged. "Above" and "below" in them refer to this file, and
     spliced the committed member back (0.1.198 procedure). The regenerated
     doc comments of `activityWeightN` and the two heatmap strings now match
     the ARB files.
-- [ ] Review LOW findings of loop 2a pass 2 (`.agents/tasks/review-2a-pass2.json`),
-  deferred for 0.1.201:
+- [ ] Low-priority findings from the second review of loop 2a,
+  tracked in [#35](https://github.com/Trance-0/Notechondria/issues/35)
+  through [#38](https://github.com/Trance-0/Notechondria/issues/38).
   - L2A2-1: the rescan replays this tab's index changes over the scan's
     entries without checking order, so an identity fix or another tab's
     save that the scan read can be reverted in the index (GET by the new
@@ -171,10 +169,8 @@ unchanged. "Above" and "below" in them refer to this file, and
   - "Start empty" on an empty folder still put the browser's starter
     draft into the folder (the 7.1 connect-time move). By design, but the
     label suggests an empty folder; reword or skip the starter draft.
-  - The empty-folder step shows "Start empty" and "Cancel" only; "Start
-    from an archive" is Phase 4.
-- [ ] Deferred from the 0.1.201 final review (`.agents/tasks/review-phase2-final.json`;
-  F1, F2, and N8 landed in 0.1.201):
+  - **Start from an archive** arrived in Phase 4. See [archive recovery](../../export_format_v1.md).
+- [ ] Follow-ups from the 0.1.201 review. F1, F2 and N8 landed in 0.1.201.
   - N1: add an app-level test of the 7.1 connect-time push (drafts and courses land in the folder, copies in the recycle bin, zero network requests).
   - N2: `_promoteQueuedAttachments` deletes local blobs before the content patch; a failed patch leaves `local://` URLs with no blob.
   - N3: skip the cloud-copy draft path (`draft_sync.dart:244`) in folder mode; its cloud note id can name an unrelated folder note.
@@ -187,36 +183,11 @@ unchanged. "Above" and "below" in them refer to this file, and
   - N11: `sanitizeFileName` does not rename Windows-reserved names (`CON`, `NUL`, ...) or names with a trailing dot or space; such a write fails with a 500.
   - F2 follow-up: composed and decomposed Unicode forms of one name (NFC/NFD) are one file on APFS, but `uniqueFileName` compares them as different; Dart has no built-in normalization.
 - [ ] Deferred from Phase 3 (planner and portal):
-  - Shared planner routes: URL feeds are downloaded only on subscribe and
-    on `PATCH /calendar-feeds/{id}/` with `source_url` or the folder-only
-    `refresh: true`. `GET /activity/week/` serves the cached
-    `planner/feeds/<id>.ics` and never downloads, because a GET may not
-    write (6.2 R1). F42's "refresh on demand and on focus" needs the
-    planner and portal to send that PATCH, or a transport read path that
-    downloads before it takes the lock.
-  - Shared planner routes: F43 is inferred. The browser reports a host
-    without `Access-Control-Allow-Origin`, a DNS failure, and no network
-    as the same opaque `ClientException`, so all three answer the F43
-    message (502). The tests use a fake client; a Chromium run against a
-    CORS-enabled host and a Google public calendar is still to do.
-  - Shared planner routes: one download is bounded by 5 s
-    (`kCalendarFetchTimeout`) so it fits the 7 s write deadline with its
-    lock waits (the backend allows 10 s); answers over 5 MB are refused.
-  - Shared planner routes: feed events come from the shared offline
-    reader (`utils/ical_events.dart`), not a port of `parse_ical_events`:
-    all-day events land on the local day (the backend uses UTC midnight),
-    `TZID` times are device-local, a VEVENT without SUMMARY is
-    "(untitled event)" (the backend uses the feed title), and RRULE is not
-    expanded (as in the backend).
-  - Shared planner routes: the 7.1 recovery list (`pushed_items_store.dart`
-    in implementation plan 9.2) is not built; it belongs with the planner
-    and portal connect-time push.
-  - Shared planner routes: design docs not updated for Phase 3:
-    implementation plan 9.2 rows (`planner_records.dart` 231 lines,
-    `planner.dart` 351, `calendar.dart` 411) and a revision log entry for
-    the choices above, for `GET /activity/` answering the ten newest notes
-    as `ActivityApiView` does (deadlines are in the week payload), and for
-    the front page's `upcoming_events` built with `planner_event_payload`.
+  - [x] [#43](https://github.com/Trance-0/Notechondria/issues/43).
+    [Implementation plan 9.2](implementation_plan.md) records the shipped
+    file sizes. [Revision log 12.8–12.9](revision_log.md) records the
+    original calendar, recent notes and front page decisions and their
+    current compatibility behavior.
   - Planner wiring: Disconnect does not offer "Restore <n> planner items
     pushed on <date>" (7.1 step 3). The planner writes its own recovery
     list `notechondria.planner.pushed_to_folder` (`core/local_folder_push.dart`,
@@ -230,9 +201,6 @@ unchanged. "Above" and "below" in them refer to this file, and
   - Planner wiring: the shared `NoteCoverImage` uses `Image.network`, so an
     `nc-folder:` cover shows the barcode fallback (planner, and the editor
     and portal too). Give it a folder-aware provider.
-  - Planner wiring: subscribing by URL in folder mode posts `source_url` to
-    the folder route; no planner smoke check covers it, and the planner
-    sends no `refresh: true` PATCH (see the F42 bullet above).
   - Planner wiring: folder-mode wording left as is: the course and draft
     push logs say "created on server", and the folder-failure fallback of
     an `.ics` import ends "it is not uploaded to the cloud". "Browser data
@@ -282,9 +250,9 @@ unchanged. "Above" and "below" in them refer to this file, and
     (the 7.1 check starts from a connected folder without
     `folder_pushed`). The U3 click check ran on the editor's build only;
     the portal uses the same shared option widget.
-- [ ] Found by the 0.1.202 browser check (headless Chromium, planner and
-  portal in folder mode; evidence in `.agents/tasks/rel202/`, not
-  committed):
+- [ ] Findings from the 0.1.202 headless Chromium check of planner and
+  portal folder mode, including [#41](https://github.com/Trance-0/Notechondria/issues/41)
+  and [#67](https://github.com/Trance-0/Notechondria/issues/67).
   - Portal note viewer: the title, the subtitle, and the Markdown body
     are not in the accessibility tree, in session and on a cold
     `#/note/<uuid>` (the dialog holds an unlabeled close button and an
@@ -312,21 +280,25 @@ unchanged. "Above" and "below" in them refer to this file, and
 
 ## Deferred from the 0.1.202 final review
 
-From `.agents/tasks/review-phase3-final.json` (F1 and the N7 write order
-landed in 0.1.202). `frontend/notechondria_shared/lib/src/local_folder/` is shortened to `lf/`.
+The 0.1.202 review resolved F1 and the N7 write order. `lf/` means
+`frontend/notechondria_shared/lib/src/local_folder/`.
 
-- [ ] N1 (LOW): the browser follows feed redirects and the backend-host check sees only the first URL, so a feed host that redirects to the Notechondria server gets one GET without `Authorization` or cookies (`lf/handlers/calendar.dart:200-205`, `lf/transport.dart:396-415`); document it in F42 or use a fetch client with `redirect: 'manual'`.
-- [ ] N2 (LOW): the backend-host check compares hostnames with the API base host only; it misses the page-origin host, a trailing-dot host, and IP aliases (`lf/handlers/calendar.dart:200-205`); on web also refuse `Uri.base.host` and strip a trailing dot.
+- [x] N1, N2 ([#82](https://github.com/Trance-0/Notechondria/issues/82)).
+  Folder mode no longer follows redirects or connects to calendar hosts.
 - [x] (0.1.203, #42, backend half) N3 (LOW): the folder backend fetches loopback or LAN URLs the user typed (same reach as any page; CORS and Private Network Access apply), and the backend's `read_calendar_feed` has no private-host guard, a pre-existing server-side SSRF exposure (`backend/notes/services.py:538-565`).
-- [ ] N4 (LOW): a `refresh: true` PATCH downloads the stored `source_url` without re-running `_sourceUrl`, so a hand-edited URL is fetched as-is and a `Uri.parse` throw surfaces as an unhandled error (`lf/handlers/calendar.dart:344-351`).
-- [ ] N5 (LOW): `BrowserClient` buffers the whole XHR response, so the 5 MB bound applies only afterwards, and the 5 s timeout does not abort the request (`lf/transport.dart:396-415`).
+- [x] N4, N5 ([#53](https://github.com/Trance-0/Notechondria/issues/53),
+  [#54](https://github.com/Trance-0/Notechondria/issues/54)). Folder mode
+  rejects URL subscriptions and refreshes before sending any request.
 - [x] (0.1.203, #33) N6 (MEDIUM): an unparsable `planner/events.json` or `planner/feeds.json` reads as empty and the next create (including the 7.1 push) replaces it (`lf/handlers/planner_records.dart:49-66`; Phase 2 has the same pattern for `sessions.json` and `heatmap.json`), and a known `client_local_id` whose record has an unreadable `event_date` gets a duplicate (`lf/handlers/planner.dart:159-164`); refuse writes with a 1.8 503 while such a file exists.
 - [ ] N7 (MEDIUM, recovery-list shape): the portal's recovery list `notechondria.portal.pushed_to_folder` is a single entry that drops another folder's items early and resets `pushed_at` for every item, while the planner keeps one entry per push (`frontend/portal_app/lib/core/local_folder_connect.dart:446-470`).
 - [ ] N8 (LOW): the planner sets `folder_pushed` even when items failed, so a refused item is never retried in that folder (`frontend/planner_app/lib/core/local_folder_connect.dart:234-238`), and local events with a positive (cloud) `course_id` get a 404 from the folder: stuck in the planner, retried at every start in the portal (`frontend/planner_app/lib/core/local_folder_push.dart:43-46`, `frontend/portal_app/lib/core/local_folder_connect.dart:381-384`).
 - [x] (0.1.203, #34) N9 (MEDIUM): portal Disconnect clears only `_plannerEvents` (`frontend/portal_app/lib/app_shell.dart:390-392`); folder rows stay in `_frontPage`, `_courses`, `_activity`, and `_activityWeek`, and a partly failed signed-out reload writes them to `local_cache` (`frontend/portal_app/lib/core/initial_data.dart:286-307`), against 2.7; the editor does the same. Mirror the planner's `_clearPlannerSessionFields`.
 - [ ] N10 (LOW): after a Disconnect, other mounted portal route shells keep the folder token and profile; their requests get the 503, but their UI shows a stale folder session (`frontend/portal_app/lib/core/local_folder_connect.dart:537`).
 - [ ] N11 (LOW): 1.8 wording: the `import_summary.error` strings lack the module/process part (`lf/handlers/calendar.dart:115-133`); `calendarIsBackend` says "Calendar not subscribed" on a refresh too (`lf/folder_messages.dart:559`); the portal's course-push log says "will retry on next sync" in folder mode (`frontend/portal_app/lib/core/local_folder_connect.dart:361`); `Planner.Sync.Courses` and `Portal.Sync.Courses` are missing from the `docs/AGENTS.md` module table (pre-existing).
-- [ ] N12 (LOW): secret iCal addresses (bearer URLs) are stored in plain text in `planner/feeds.json` (`lf/handlers/calendar.dart`); note it in `storage_rules.md` before Phase 5 GitHub sync.
+- [x] N12 ([#51](https://github.com/Trance-0/Notechondria/issues/51)).
+  [Storage rules](storage_rules.md) document private iCal URLs in older
+  `planner/feeds.json` files. Folder archives omit feeds and direct GitHub
+  sync is deferred.
 - [ ] N13 (LOW): a planner log line written during a build, just before the shell unmounts, is dropped (`frontend/planner_app/lib/app_shell.dart:428-433`).
 - [ ] N14 (LOW): near the 1.6 cap: planner `frontend/planner_app/lib/app_shell.dart` is at 979 lines (`docs/TODO.md` was at 939; these lists moved here in 0.1.202).
 - [x] (0.1.203, #40; the splash stays network-only) N15 (LOW): leftover `Image.network` sites: the portal custom splash with the user-configured URL (`frontend/portal_app/lib/components/custom_splash_overlay.dart:71`, pre-existing) and the shared `NoteCoverImage` (`frontend/notechondria_shared/lib/src/components/note_cover_image.dart:53`, already listed above), where an `nc-folder:` URL fails in the browser without a request.

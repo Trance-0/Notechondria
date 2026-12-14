@@ -1,17 +1,14 @@
-# `mcp` app
+# Model Context Protocol server
 
-Path: [`backend/mcp/`](../../backend/mcp/).
-Responsibility: Model-Context-Protocol server. 48 tools that wrap
-the [`creators`](creators.md) and [`notes`](notes.md) APIs so an
-external LLM client can read and mutate a user's workspace.
+The [backend](backend.md) exposes `/mcp/` for authenticated tools. The
+[standalone CLI](../../cli/README.md) provides the same tool names over
+stdio and calls the REST API. Install `notechondria_mcp-0.1.204-py3-none-any.whl`
+from the [v0.1.204 GitHub release](https://github.com/Trance-0/Notechondria/releases/tag/v0.1.204)
+with `python -m pip install --no-index --upgrade ./notechondria_mcp-0.1.204-py3-none-any.whl`.
 
-Index: [`server/backend.md`](backend.md).
-
-> **Parity rule.** Every MCP tool must exist in **both**
-> `backend/mcp/tools.py` (this in-backend server) **and**
-> `cli/notechondria_mcp/tools.py` (the standalone stdio CLI). When you
-> add or change a tool, change it in both. See
-> [`docs/integrations/mcp-cli-migration.md`](../integrations/mcp-cli-migration.md).
+Keep tool schemas and behavior aligned in `backend/mcp/` and
+`cli/notechondria_mcp/tools.py`. See the
+[CLI migration guide](../integrations/mcp-cli-migration.md).
 
 ## Mounting
 
@@ -61,21 +58,16 @@ Calls without a valid API key return `401`. The same
 `ntc_` key authenticates every `/api/v1/` endpoint too — the CLI uses
 exactly this to talk to the REST API.
 
-The frontend Settings UI mints API keys via
-`POST /api/v1/auth/rotate-api-key/` (see
-[`creators` app — Password / email / identity](creators.md#password--email--identity))
-and shows the user the resulting MCP endpoint URL plus the
-plaintext key (once). The `mcp_endpoint` field in the rotation
-response is the absolute URL clients should configure. One key per
-user; rotating issues a new key and invalidates the old one.
+Settings calls `POST /api/v1/auth/rotate-api-key/`. Save the `api_key`
+from this response immediately. Only `api_key_prefix` is visible later.
+Use `/mcp/` on the selected backend as the endpoint. See
+[API key rotation](creators.md#api-keys).
 
 ## Tools (`mcp/tools.py`)
 
-48 tools, registered at import time via `register_tool(name, description,
-input_schema, fn)`. Each `fn` has signature `(user, creator, params) ->
-dict` and delegates to the same `notes.services` / model logic the REST
-views use — the MCP layer adds no business rules of its own, so if the
-underlying API would 401/403/404 the tool returns the same error.
+The backend registers tools from `tools.py`, `course_tools.py` and
+`planner_tools.py`. Use `tools/list` to inspect current schemas.
+A failed tool call returns `isError` in the MCP result.
 
 - **Profile / account**: `get_profile`, `update_profile`.
 - **Notes**: `list_notes`, `get_note`, `get_note_by_uuid`,
@@ -89,10 +81,8 @@ underlying API would 401/403/404 the tool returns the same error.
   `update_course`, `delete_course`, `get_course_git`, `set_course_git`,
   `import_course_git`, `sync_course_git`, `list_course_notes`, `reorder_courses`,
   `subscribe_course`, `unsubscribe_course`.
-- **GitHub App binding**: `github_app_status`, `connect_github_app`,
-  `list_github_repos` (install-status, link an installation id, and list
-  the repos the App can reach — the "bind the app to a repo" flow that
-  precedes `set_course_git` + `import_course_git`).
+- **GitHub App** tools include `github_app_status`, `connect_github_app`
+  and `list_github_repos`. See [course repositories](#course-repositories).
 - **Activity / heatmap**: `get_heatmap`, `get_recent_activity`,
   `get_activity`, `get_activity_week`.
 - **Note sessions**: `list_note_sessions`, `create_note_session`,
@@ -102,11 +92,32 @@ underlying API would 401/403/404 the tool returns the same error.
 - **Calendar feeds**: `list_calendar_feeds`, `create_calendar_feed`,
   `update_calendar_feed`, `delete_calendar_feed`.
 
-## REST coverage (Phase 1 audit, 0.1.145)
+## Course repositories
 
-Every tool operation above is also reachable over `/api/v1/`, so the
-standalone CLI (which speaks plain REST with the same `ntc_` key) can
-offer identical functionality. Representative mapping:
+`create_course` accepts `from_template` and `template_locale` (`en` or `zh`)
+for a local starter. The course title and description are public.
+Course listings expose private note titles only to the owner. Review the
+[course format and sharing rules](../integrations/course-repo-format.md)
+before choosing what to import.
+
+1. In Settings, authorize the GitHub App. Check `github_app_status` and
+   `list_github_repos`. The `connect_github_app` tool accepts only the
+   verified `installation_id` for this account and an optional
+   `repo_full_name` for [account backups](../integrations/github-sync.md).
+   GitHub supplies the account identity and default branch.
+2. Select a separate course repository with `set_course_git`. Use
+   `get_course_git` to inspect the binding.
+3. Call `import_course_git` with `course_id` to preview. Review the sections,
+   counts and warnings. Repeat with `course_id` and the returned `revision`
+   to apply. A missing revision on REST POST or a stale revision aborts the
+   import. Preview again after changes.
+4. To permit writes, explicitly set `sync_enabled` to `true`. This allows
+   immediate `sync_course_git` and automatic writes after the configured
+   idle period. Writes are limited to mapped documents allowed by `sync.write`.
+
+## REST coverage
+
+The CLI uses the following routes on the selected backend.
 
 | Tool(s) | `/api/v1/` endpoint |
 | --- | --- |
@@ -124,7 +135,7 @@ offer identical functionality. Representative mapping:
 | `empty_recycle_bin` | `notes/deleted/empty/` |
 | courses CRUD | `courses/[<id>/]` |
 | `get_course_git` / `set_course_git` | `GET` / `PUT` / `DELETE` `courses/<id>/git/` |
-| `import_course_git` | `POST courses/<id>/git/import/` |
+| `import_course_git` | `GET / POST courses/<id>/git/import/` |
 | `sync_course_git` | `POST courses/<id>/git/sync/` |
 | `list_course_notes` | `GET courses/<id>/notes/` |
 | `reorder_courses` | `POST courses/reorder/` |
@@ -140,43 +151,8 @@ offer identical functionality. Representative mapping:
 | planner events | `planner-events/[<id>/]` |
 | calendar feeds | `calendar-feeds/[<id>/]` |
 
-Result: one gap found and filled. The `list_note_sessions` tool had no
-REST list endpoint (`NoteSessionListCreateApiView` was POST-only); a
-`GET` (with `?note_id=` + `?limit=` filters) was added in 0.1.146. Every
-other tool already had a REST equivalent. The standalone CLI
-(`cli/notechondria_mcp/`) is at **full 48-tool parity** (41 at 0.1.146; +get_course_git/set_course_git at 0.1.171; +import_course_git at 0.1.173; +sync_course_git at 0.1.174; +github_app_status/connect_github_app/list_github_repos at 0.1.175).
-
 ## Tests
 
-`mcp/tests.py` — 53 tests across 4 `TestCase` classes covering:
-API-key auth happy-path and failure modes, every tool's
-request/response shape, the tool-discovery handshake, and the
-planner-event window normalization / reopen parity with REST
-(0.1.160).
-
-Run:
-
-```bash
-DJANGO_SETTINGS_MODULE=notechondria.settings_test \
-  python manage.py test mcp
-```
-
-(in-memory sqlite, no PostgreSQL required).
-
-## Frontend cross-refs
-
-The MCP endpoint is exposed in:
-
-- [editor_app Settings → API Key section](../client/editor_app.md)
-  — the rotate button + `mcp_endpoint` helper text.
-- Portal and planner reached MCP-skill / GitHub-sync card parity
-  with the editor in 0.1.91 — see
-  [`docs/versions/0.1.91.md`](../versions/0.1.91.md).
-
-## Notes
-
-- The MCP server does not depend on the stubbed
-  [`gptutils`](backend.md#gptutils-app-stubbed) app. They live in
-  the same project but are independent surfaces.
-- API keys are revoked by `rotate-api-key` issuing a new one —
-  there is no separate revoke endpoint yet (TODO).
+[Jenkins](backend.md#tests) runs the MCP and CLI regression suites.
+They cover authentication, tool discovery, private note visibility,
+template creation, preview and confirmation, and write permissions.

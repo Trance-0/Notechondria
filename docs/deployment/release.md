@@ -1,134 +1,85 @@
-# Release process
+# Publish a verified stable release
 
-How to cut a tagged release and publish desktop + mobile artifacts to
-GitHub Releases.
+A commit on `main` is a candidate. Keep the remote branch set unchanged.
+Run the suites on Jenkins and publish only an explicitly approved stable tag
+named `v<major>.<minor>.<patch>`. The tag, `VERSION` and CLI package must agree.
 
-Related: [deployment/overview.md](overview.md),
-[`.github/workflows/portal-release.yml`](../../.github/workflows/portal-release.yml).
+## 1. Verify the commit before it reaches a public builder
 
-## TL;DR
+1. Commit the intended changes locally. Check the full SHA, diff, version,
+   release note and its `SUMMARY.md` entry. Start from the current upstream
+   main so the final update is a fast-forward.
+2. Stage a committed snapshot using
+   `python deployment/jenkins/snapshot_source.py . ../candidate`. Copy only
+   `source.tar.gz` and `SHA256SUMS` to the private Jenkins
+   `notechondria-verify` input directory. The job validates the archive and
+   extracts its embedded Git SHA.
+3. Start `notechondria-verify` on spark-e004. Inspect the [required checks](deploy.md).
+   If any fail, correct the cause and rerun the new commit. Inspect the
+   screenshots for layout, language, keyboard and reading issues.
+4. Download the successful build's `revision` and `artifacts/`. Confirm
+   `revision` equals the commit being promoted and verify `SHA256SUMS`. Keep the
+   original artifact bytes. `backend.sha256` is the fingerprint of the image
+   inputs. The Pages archive contains `release.json` with the tested commit,
+   version and Jenkins build number.
 
-```bash
-# 1. Make sure `main` is at the commit you want to ship and VERSION
-#    has already been bumped to the new semver.
-cat VERSION            # 0.1.68
+## 2. Prepare distribution files
 
-# 2. Tag it and push the tag.
-git tag v0.1.68
-git push origin v0.1.68
-```
+- After approval, push only the version tag on that exact SHA. Do not move
+  an existing release tag. Record a success status on that SHA in
+  `jenkins/notechondria` only after confirming the Jenkins evidence. The
+  status description consists of the lowercase backend SHA-256, a space
+  and the lowercase Pages archive SHA-256, in that order. The two deployment
+  paths compare these independently with the artifacts they receive.
+- Dispatch the **Native packages** workflow (`portal-release.yml`) on the
+  verified tag. It requires that Jenkins status and has read-only permissions.
+  Each platform runner packages Editor, Library and Portal in sequence.
+  These are packaging jobs. Jenkins owns the test runs.
+- Collect the five sets of workflow artifacts for the identical SHA. Include
+  the template ZIP, Pages archive, MCP wheel and source distribution from
+  Jenkins. Prepare a checksum list covering the final downloads. Keep
+  screenshots, logs, test data, credentials and the source snapshot private.
+- Create a GitHub release draft on the existing tag. Check every filename,
+  digest and platform label before publishing it as a stable release.
+  Pre-releases and drafts do not publish Pages.
 
-That's it. The `portal-release.yml` workflow fires on `v*` tag push,
-builds `portal_app` for every desktop + mobile target Flutter
-supports, and attaches the archives to a fresh GitHub Release named
-`v0.1.68` with auto-generated release notes.
+| Native download | Distribution |
+| --- | --- |
+| Linux x64 | Extract the tarball and keep its library and data directories together |
+| Windows x64 | Extract the entire ZIP before launching the executable |
+| macOS | App bundle for the macOS runner architecture, without Apple notarization |
+| Android | Release-mode APK with a development key, for sideloading |
+| iOS | Unsigned app bundle, requires signing for device installation |
 
-No manual artifact upload, no "draft release" dance. Tag → push → done.
+For Android, export local data before changing signing keys. A development
+key from a disposable runner may require a fresh installation for a future
+build. On Windows, extract each app to its own directory. Existing Windows
+installations retain their application support location and app-specific
+preference prefixes.
 
-## What gets built
+Store signing and PyPI publication are separate operations. The wheel can
+be installed directly from the [stable downloads](https://github.com/Trance-0/Notechondria/releases/latest).
 
-From [`.github/workflows/portal-release.yml`](../../.github/workflows/portal-release.yml):
+## 3. Promote and verify
 
-| Target | Runner | Archive |
-| --- | --- | --- |
-| `linux-x64` | `ubuntu-latest` | `.tar.gz` |
-| `linux-arm64` | `ubuntu-24.04-arm` | `.tar.gz` |
-| `windows-x64` | `windows-latest` | `.zip` |
-| `macos` | `macos-latest` | `.zip` (`.app` bundle inside) |
-| `android-apk` | `ubuntu-latest` | `.apk` (universal) |
-| `ios-unsigned` | `macos-latest` | `.zip` (unsigned `Runner.app`) |
+1. Configure GitHub Pages to use **GitHub Actions**. The `github-pages`
+   environment must allow the approved version tag. **Stable Pages** uses
+   the published asset, compares its digest with Jenkins and checks the
+   embedded SHA and version. If a new workflow was registered after the
+   release event, dispatch `pages.yml` on the same published tag.
+2. Fast-forward the existing `main` to the verified commit. Check the
+   Docker Jenkins webhook job's cause, SHA and result. This push may also
+   reach Northflank. Its default backend image stage checks the release and
+   source fingerprint. An unverified checkout cannot promote a new image.
+3. Run the manual Jenkins `notechondria-release` job with `RELEASE_TAG` and
+   `RELEASE_COMMIT`. It verifies the tag again, backs up the running database
+   and promotes the stack. See the [operator guide](deploy.md).
+4. Verify the [public API](https://notechondria.trance-0.com/api/v1/handshake/),
+   [Pages metadata](https://trance-0.github.io/Notechondria/release.json),
+   all three compiled app versions and the [documentation](https://trance-0.github.io/Notechondria/docs/).
+   Run the Jenkins browser checks against the live URLs.
 
-Every archive is named
-`portal_app-<VERSION>-<target>.<ext>` where `<VERSION>` is read from
-the repo-root [`VERSION`](../../VERSION) file at build time and baked
-into the app via `--dart-define=APP_VERSION=<value>` so the splash
-screen's version text matches the filename.
-
-**Skipped targets (and why):**
-- Linux x86 (32-bit): Flutter Linux desktop is x64/arm64 only.
-- Windows x86: Flutter Windows desktop is x64 only.
-- iOS signed: distribution-signed builds need an Apple Developer
-  certificate + provisioning profile stored as GitHub Actions
-  secrets. This workflow produces an unsigned `.app` bundle
-  suitable for dev install / sideload only.
-
-## Manual runs (no tag)
-
-Triggering the workflow from `Actions → portal-release → Run
-workflow` builds all artifacts but **skips the release publish step**
-(there's no tag to attach to). Useful for sanity-checking a build
-before committing to a tag.
-
-## When something goes wrong
-
-- **A matrix leg fails mid-build.** The job has `fail-fast: false`,
-  so the others finish and upload artifacts. The release publish step
-  runs regardless as long as at least some artifacts were uploaded.
-  If you want the missing targets, fix the cause and re-push the tag
-  (delete the local + remote tag first):
-
-  ```bash
-  git tag -d v0.1.68
-  git push origin :refs/tags/v0.1.68
-  # fix
-  git tag v0.1.68
-  git push origin v0.1.68
-  ```
-
-- **Release already exists when the workflow tries to publish.**
-  `softprops/action-gh-release@v2` with `draft: false` will either
-  update the existing release or fail depending on config. In
-  practice the safest recovery is the delete-and-re-push above.
-
-- **Wrong VERSION in the artifact names.** The workflow reads
-  `VERSION` at step time. Make sure you commit the VERSION bump
-  *before* tagging.
-
-## Pre-release checklist
-
-1. `VERSION` has been bumped to the target semver (third digit
-   only — see `agents/AGENTS.md` §1.5).
-2. `docs/versions/<VERSION>.md` exists and describes what shipped.
-3. `docs/SUMMARY.md` indexes the new version doc.
-4. All three frontend smoke tests pass locally:
-
-   ```bash
-   for app in frontend/editor_app frontend/planner_app frontend/portal_app; do
-     (cd "$app" && flutter test test/smoke_test.dart -r compact)
-   done
-   ```
-
-5. Commit everything, push `main`, then tag + push tag.
-
-## Not yet automated
-
-- **Editor and planner app releases.** Only `portal_app` has a
-  release workflow today. Duplicating this shape for
-  `editor_app` + `planner_app` is tracked in
-  [`docs/TODO.md`](../TODO.md). Expect a tag-namespacing decision
-  then (e.g. `ve0.1.68` for editor, `vp0.1.68` for planner) to
-  avoid three workflows racing to publish the same GitHub Release
-  for a single `v*` tag.
-- **Backend release.** No equivalent for Django. Backend
-  "releases" are deploys: Northflank auto-deploys on push to the
-  configured branch (see
-  [northflank.md](northflank.md)); images are tagged
-  `v<VERSION>.<BUILD_NUMBER>` by the Jenkins pipeline (see
-  `deployment/jenkins/scripts/prepare_env.sh`). If we ever need
-  signed backend artifacts attached to a GitHub Release, that's
-  a separate workflow.
-- **Windows code signing.** The `.zip` ships unsigned. For a
-  real Windows release (SmartScreen-friendly) we'd need an EV
-  code-signing cert and a signing step.
-
-## Upstream branch
-
-- As of 0.1.68: upstream target is **`main`**. Previously the
-  active branch was `codex` while `main` tracked an earlier
-  snapshot. 0.1.68 merged `codex` (188 commits) into `main` and
-  archived the pre-merge `main` as a local `human-efforts` branch
-  for provenance. Future PRs target `main`.
-- The release workflow triggers on tag push, not branch push, so
-  the branch flip didn't change anything about the release
-  mechanics. You can cut a release from any commit on any branch
-  just by tagging it `v*`.
+For a failed release, keep the previous deployment where possible. Use the
+approved prior tag for recovery after checking schema compatibility. Make
+fixes in a new version. Never retarget a published tag or reset a database
+to hide a failed migration.

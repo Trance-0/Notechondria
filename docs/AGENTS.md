@@ -4,14 +4,40 @@ This file extends the canonical rules at the repo root's `AGENTS.md`
 (which inherits from the `github.com/Trance-0/AGENTS.md` submodule).
 Only project-specific overrides and conventions live here.
 
-## Branch workflow override
+## Product and change policy
 
-Work directly on `main` unless the owner explicitly names another
-branch. Other branches in this repository are backup / provenance
-branches before major changes, not active collaboration lanes. Codex is
-the only active coding worker here, so this project overrides the shared
-branch-discipline default that normally prefers feature branches when a
-repo has branches other than `main`.
+- Focus the apps on reading, writing, discovering and organizing knowledge.
+  Do not reintroduce an Activity dashboard, deadline ranking or passive
+  study tracking. Keep existing archives readable.
+- Minimize changes and the code readers have to learn. Use one shared
+  implementation across apps. Keep source files under 1,000 lines. Split
+  by responsibility, preserve documentation, and leave generated build
+  outputs out of version control.
+- Keep these instructions and `frontend/AGENTS.md` current as behavior changes.
+  This project uses the canonical submodule without editing its upstream.
+- Only push authorized changes to the existing `main` on origin. Do not
+  create or push other remote branches. Protect dirty checkouts. A separate
+  local checkout based on current origin/main is appropriate when needed.
+- A commit on main is a candidate. Run **all tests on Jenkins**, including
+  Django, CLI, shared Flutter, the three apps and browser probes. Check the
+  exact commit, results, built versions and deployed behavior. Build/test
+  failure blocks promotion. Only a verified stable release may publish
+  packages or apps. Never infer release readiness from branch membership.
+- The public cloud builder can respond to a main push independently of
+  Jenkins. Test the exact local commit in isolated Jenkins first. Set the
+  verified status on its release tag, package the native builds and publish
+  the approved stable release. Then fast-forward main to that commit and
+  verify the webhook. See [release steps](deployment/release.md).
+- Keep owner decisions, issue status, release approval and credentials
+  separate. Publish an approved stable tag on the Jenkins-verified commit
+  only. Use Pages artifacts and GitHub Releases. Never push a Pages branch.
+- Use template-first structured import/export. Preview changes, scope GitHub
+  bindings to one owner and one course per repo and start with writes off.
+  Direct folder-to-GitHub sync and local GitHub credentials are deferred.
+  Export only managed files and exclude tokens and calendar subscription URLs.
+  Recheck the preview revision on import. Leave a repository path behind
+  when a note moves to a different course. Verify the callback against the
+  configured API origin. Authorize in the browser before using native apps.
 
 ## Host resource budget (IMPORTANT — a violation crashed the dev host)
 
@@ -46,91 +72,24 @@ the machine down. Rules, in force for every future round on any host:
    verification, or explicitly deferring to a bigger machine / CI).
    "Rebuild everything and hope" is not a plan.
 
-On this specific dev host (2 cores / 3.3 GiB, shared with frps,
-portainer, openresty, openclaw): backend-only Docker verification is
-affordable; **frontend Flutter Docker builds and the full-stack
-compose are NOT** — defer those to CI (GitHub Actions Pages workflow)
-or an owner-approved window where other stacks are stopped.
+## Verification and deployment
 
-## Deployment topology & no-local-containers rule (owner, 2026-07-10)
-
-This project does NOT deploy locally. The live topology is:
-
-- **Frontend** — GitHub Pages, built by
-  `.github/workflows/frontend-pages.yml` on push to `main`.
-- **Docs** — GitHub Pages `docs/` subtree, built by
-  `.github/workflows/docs-pages.yml` (split from the frontend leg in
-  0.1.161 so a failure in either cannot block the other; both publish
-  disjoint subtrees of `gh-pages` with `keep_files: true` under one
-  concurrency group). The docs leg fails if `docs/SUMMARY.md` does not
-  list `versions/<VERSION>.md` — **every round that adds a version doc
-  must also add its SUMMARY.md entry.**
-- **Backend** — Northflank CI/CD deploys on commit. Backend + CLI test
-  suites run in `.github/workflows/backend-tests.yml` on push.
-
-**Do NOT create local containers for this project on any machine with
-less than 16 GB RAM** (this dev host has 3.3 GiB). No `docker compose
-up`, no image builds, no test containers — the deployment paths above
-are the only build/run environments. Pre-push verification on a small
-host is limited to what runs on the host Python (the `cli/` unit
-tests) and static checks; everything else is proven by CI after the
-owner pushes, and any check not run locally is called out per
-LLM_CHECK. The docker-compose files stay in the repo for CI and for
-≥16 GB self-host targets only.
-
-Note (owner request, 2026-10-15): a loopback-only local preview exists,
-`scripts/local_remote_deploy.sh up|down` (runbook:
-`docs/deployment/local_preview.md`). It builds the three web apps one at a
-time and serves them on `127.0.0.1:9068` against the remote backend, with
-no local backend or database. It is for hosts with at least 16 GB RAM only.
-It does not change the live topology above, and every rule in "Host
-resource budget" and the paragraph above still applies to it.
-
-## Round-end verification convention (owner, urgent)
-
-Because the suites cannot run on this host (no Flutter SDK; host Python
-is 3.14 while the backend pins 3.11-era deps; local containers are
-banned), verification is split between local static checks and
-CI-after-push. Do these every round:
-
-**Before pushing (local):**
-
-- `cd cli && python3 -m unittest discover -s tests` when `cli/` changed
-  (stdlib only — no network, no MCP SDK).
-- `python -m py_compile <files>` for every changed backend file;
-  a bracket-balance pass for every changed Dart file (catches the
-  syntax errors CI would otherwise be the first to see).
-- Confirm bookkeeping: `VERSION` bumped, `docs/versions/<v>.md` **and**
-  its `docs/SUMMARY.md` entry added in the same commit, `LLM_CHECK.md`
-  round log appended. Skip the version bump for repo-tooling-only
-  changes (e.g. `.mcp.json`) so it doesn't trigger a no-op rebuild.
-- State explicitly which checks were NOT run locally (per LLM_CHECK).
-
-**After pushing (CI + deployed artifacts).** There is no `gh` CLI or
-GITHUB token here, but the repo is public, so read status from the
-GitHub REST API (unauthenticated, ~60 req/hr):
-
-- **CI conclusions:**
-  `GET /repos/Trance-0/Notechondria/actions/runs?per_page=N`, filter by
-  `head_sha` + `name` (`backend-tests` / `frontend-pages` /
-  `docs-pages`), read `status`/`conclusion`. On a failure,
-  `…/actions/runs/<id>/jobs` names the failing step (raw logs need auth
-  → 403, but the step name is usually enough to localise the bug).
-  `backend-tests` is path-filtered — it only runs when `backend/`
-  changed.
-- **Backend deploy landed:** probe
-  `https://notechondria.trance-0.com/api/v1/handshake/`.
-- **Frontend deploy landed with the new code:** curl the deployed bundle
-  and grep the baked version —
-  `curl -s https://trance-0.github.io/Notechondria/<app>/main.dart.js |
-  grep -oE '0\.1\.[0-9]+'` — for editor / planner / portal. A green
-  `frontend-pages` is necessary but not sufficient: a concurrency race
-  once cancelled a build and left a stale bundle (0.1.190), so always
-  confirm the dominant `0.1.NNN` in the bundle matches `VERSION`. CI's
-  `Test <app>` step runs only `test/smoke_test.dart`, so any logic that
-  must be CI-checked belongs there. Of the shared package's own tests,
-  only `test/local_folder/` is CI-run (the `Test notechondria_shared
-  local folder` step).
+- The target is `spark-e004`. Follow `deployment/jenkins/README.md`. The
+  Docker controller runs the GitHub main webhook job on its local-docker
+  agent. Keep its SCM configuration. A separate isolated Jenkins preflight
+  may test an unpublished snapshot without touching persistent app data.
+  Do not run test commands on a workstation or in GitHub Actions.
+- Publish the three apps and CLI together from an approved stable release
+  with a matching VERSION. Keep tests on Jenkins. Build native artifacts on
+  the corresponding OS when needed. Do not use production data for tests.
+- Never start local containers on hosts with under 16 GiB of RAM. Measure
+  available memory even on large hosts. Preserve other running services.
+- For product changes bump VERSION, add `docs/versions/<version>.md` and
+  its `docs/SUMMARY.md` entry, and append the verification results to
+  `docs/LLM_CHECK.md`. Report unrun checks and the specific reason.
+- Inspect the webhook run for the pushed SHA and confirm the deployed
+  handshake and compiled version of each app whenever deploying. A green
+  workflow alone does not prove the app loads.
 
 ## §1.7 compliance — canonical module / process names
 
@@ -153,12 +112,12 @@ This project's canonical module / process names are:
 | `Editor.Sync.Notes` | editor note sync | `list`, `load`, `save`, `delete`, `pull_public` |
 | `Editor.LocalStore` | editor local persistence | `load`, `save`, `clear`, `seed_starter` |
 | `Editor.Session` | editor token/profile handling | `restore`, `reject`, `clear` |
-| `Editor.UI` | editor user-visible actions | `open_note`, `switch_course`, `feedback` |
+| `Editor.UI` | editor user-visible actions | `open_note`, `switch_course`, `feedback`, `render` |
 | `Planner.Auth` | planner_app auth flows | same verbs as `Editor.Auth` |
 | `Planner.Sync.Events` | planner event/course sync | same verbs |
 | `Planner.Sync.Calendar` | planner calendar feeds (`core/calendar.dart`, `core/local_calendar.dart`) | `import`, `parse`, `push`, `pull`, `subscribe`, `refresh`, `toggle`, `delete` |
 | `Planner.LocalStore` | planner local persistence | same verbs |
-| `Planner.UI` | planner user-visible actions | same verbs |
+| `Planner.UI` | planner user-visible actions | `open_note`, `switch_course`, `feedback`, `render` |
 | `Portal.Auth` | portal_app auth flows | same verbs as `Editor.Auth` |
 | `Portal.Sync.FrontPage` | portal front-page sync | `pull` |
 | `Portal.LocalStore` | portal local persistence | same verbs |
@@ -167,13 +126,15 @@ This project's canonical module / process names are:
 | `Editor.HTTP` / `Planner.HTTP` / `Portal.HTTP` | per-app HTTP layer (`HttpClientInternalsMixin.send`) | `request`, `response`, `request_failed`, `slow` |
 | `Shared.AuthDialog` | `notechondria_shared` auth dialog stack | `login.submit`, `register.submit`, `verify.submit`, `reset.request`, `reset.confirm` |
 | `Shared.DebugLog` | shared debug log card / terminal | `ls`, `cd`, `clear`, `copy`, `unknown_command` |
+| `Shared.HTTP` | client error fallback | `request` |
+| `Shared.Library` | reading history, topics and bookmarks | `load`, `save`, `sync` |
 | `Shared.Feedback` | shared copyable feedback (`CopyMessageButton`, `showCopyableSnackBar`) | `copy` |
 | `Shared.LocalFolder` | `notechondria_shared` local-folder controller (`src/local_folder/`): qualification, picker, permissions, handle store, scan, lock, change channel | `qualify`, `pick`, `connect`, `permission`, `restore_handle`, `scan`, `rescan`, `observe`, `lock`, `read`, `write`, `journal`, `version_check`, `disconnect` |
 | `Shared.LocalFolder.Backend` | in-page `/api/v1` implementation (`LocalFolderTransport`, router, handlers) | `route`, `unsupported`, `notes`, `courses`, `planner`, `calendar.fetch`, `attachments`, `settings`, `search`, `front_page` |
 | `Shared.LocalFolder.Archive` | folder and `.nchron` bridge | `import`, `export`, `validate` |
-| `Shared.LocalFolder.GitHub` | token-based GitHub calls from the browser | `token`, `repos`, `push`, `course_import` |
-| `Shared.Credentials` | in-browser store for credentials of browser-to-third-party features | `store`, `load`, `clear` |
-| `Portal.Sync.Events` | portal planner-event sync (`core/settings_actions.dart`, `core/maintenance_actions.dart`) and the folder connect-time push | `create`, `toggle`, `edit`, `push` |
+| `Frontend.GithubSync` | cloud GitHub App and account backup | `install`, `repos`, `push` |
+| `Backend.Creators.GithubSync` | installation verification and repository guard | `authorize`, `install_callback`, `list_repos`, `commit_and_push` |
+| `Jenkins.Release` | verified tag, source and artifact checks | `version`, `verify` |
 | `Backend.Creators.Auth` | `backend/creators/api.py` auth endpoints | `register`, `login`, `verify`, `bind`, `oauth.google`, `oauth.github`, `password.reset` |
 | `Backend.Creators.Settings` | creators settings endpoints | `get`, `update` |
 | `Backend.Notes.Courses` | `backend/notes/api.py` course endpoints | `list`, `create`, `update`, `delete`, `reorder` |
@@ -232,19 +193,6 @@ device-specific secret.
 See <https://bark.day.app/> for the Bark API reference. Keep
 notifications short (1 line body) so they render on the iOS lock
 screen without truncation.
-
-## Local Jenkins target (owner request, 2026-10-30)
-
-The owner also authorizes full-stack local Jenkins testing on this current
-128 GB host. The historical 3.3 GiB host description above is not current
-hardware. Measure resources each run; keep sequential builds and resource
-caps. Production GitHub Pages/Northflank remains separate. Runbook:
-`docs/deployment/jenkins.md`; private test reference: root `local.env`.
-
-Owner correction, 2026-10-30: local Jenkins means locally hosted runtime
-and private deployment env, with code pulled from GitHub main by its push
-webhook. Do not replace remote SCM with local source snapshots. Push the
-authorized code changes and verify the resulting webhook build.
 
 ## Persistent storage contract (owner, 2026-11-03)
 

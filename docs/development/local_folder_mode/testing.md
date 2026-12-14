@@ -21,24 +21,12 @@ main document unless they start with 8. Sections 2.8 to 2.10 and 7 are in
    (5), the per-device settings filter (F08), the detail-sentinel check
    (2.5), `decideStorageMode` over seeded `SharedPreferences` (2.8), the
    `opening` hold and the deadlines (2.9), and the `StorageModeClient`
-   routing table (2.8). T6 (design review 3) is resolved by a CI step:
-   `.github/workflows/frontend-pages.yml` runs
-   `flutter test test/local_folder/ -r compact` from
-   `frontend/notechondria_shared` ("Test notechondria_shared local
-   folder", after the three app builds, in the job that already installs
-   Flutter), so the journal, concurrency, identity, denylist, and
-   storage-mode tests gate every Pages deploy. The step relies on
-   `flutter test` resolving packages: an explicit `flutter pub get` in
-   that package exits 1 on its l10n generation with Flutter 3.44
-   ("Placeholders used in selects must be of type 'String'"). The rest
-   of the shared package's tests stay out of CI.
-2. Per-app smoke tests (CI), 8.5.
-3. OPFS and Web Locks integration tests in Chromium (8.3), run in a
-   Docker container with the Flutter SDK and Playwright's Chromium, on a
-   host with at least 16 GB RAM, and not in GitHub CI unless the owner
-   adds a job (Q13). They cover what only a browser can show: that the
-   `locks.request` wrapper keeps the lock for the whole operation (2.5),
-   and that a throwing void listener reaches the zone's error handler.
+   routing table (2.8). Jenkins runs the shared package's analysis and full
+   test suite in the `shared_test` stage of `frontend/Dockerfile`.
+2. Each app's full test suite includes its smoke checks (8.5).
+3. The `opfs` stage runs Chromium tests for browser storage and Web Locks
+   separately from the VM tests. Jenkins invokes all three stages through
+   `deployment/jenkins/scripts/test_frontends.sh`.
 4. Manual checks on desktop Chrome (8.6).
 
 ## 8.2 Dart-side fake
@@ -73,8 +61,8 @@ JavaScript return-value bug of 2.5; 8.3 covers that in Chromium.
 - `const bool kLocalFolderOpfsTestHook = bool.fromEnvironment('NOTECHONDRIA_TEST_OPFS_FOLDER');`
   defaults to false. Only when it is true does the web `FolderFs` take its
   root from `navigator.storage.getDirectory()` (a per-test subdirectory)
-  and report permissions as granted. Run with
-  `flutter test --platform chrome --dart-define=NOTECHONDRIA_TEST_OPFS_FOLDER=true test/local_folder_opfs_test.dart`.
+  and report permissions as granted. Jenkins passes this define only
+  in the browser test stage.
 - Lock tests, over the real `navigator.locks` and the production
   `folder_lock_web.dart` wrapper:
   - two overlapping exclusive requests on one name, the first awaiting
@@ -95,35 +83,9 @@ JavaScript return-value bug of 2.5; 8.3 covers that in Chromium.
   released before the operation's first `await`), so they are the
   regression test for 2.5. The second passes either way, because a
   guarded wrapper releases the lock even earlier.
-- Where it runs: in a Docker container with the Flutter SDK (the version
-  CI pins) and Playwright's Chromium, with `CHROME_EXECUTABLE` pointing at
-  that Chromium. `docs/AGENTS.md` allows Flutter containers only on hosts
-  with at least 16 GB RAM, so the run follows its host resource budget:
-  measure `free -h` and `nproc` first, cap the container
-  (`docker run --rm --memory=6g --cpus=2 ...`), wrap the test in
-  `timeout 1200`, run one container at a time, and kill it after 5
-  minutes without output. Fallback if it runs out of memory or hangs: run
-  only the VM tests and the manual checks in 8.6, and say so in the
-  round summary. GitHub CI does not run these tests unless the owner adds
-  a Chrome job (Q13).
-- Working recipe (Phase 1a, Flutter 3.44.0, Chromium 131): a derived
-  image `FROM mcr.microsoft.com/playwright/python:v1.49.1-noble` with
-  `COPY --from=ghcr.io/cirruslabs/flutter:stable /sdks/flutter /sdks/flutter`,
-  `apt-get install unzip xz-utils`, `flutter precache --web` at build
-  time, and `CHROME_EXECUTABLE` set to a two-line wrapper that runs
-  `/ms-playwright/chromium-1148/chrome-linux/chrome --no-sandbox "$@"`
-  (the container runs as root). The repo is copied to a scratch
-  directory and mounted there, never read-write. Run, with no `-p`
-  mapping: `docker run --rm --memory 6g -v <scratch>:/work ...
-  flutter test --platform chrome --dart-define=NOTECHONDRIA_TEST_OPFS_FOLDER=true test/local_folder_opfs_test.dart`.
-  The network stays on because the web test runner runs `pub get` for
-  `flutter_tools`; with `--network none` it stops with "Failed to update
-  packages". Sampling `/proc/net/tcp` during the run showed only
-  `127.0.0.1` listeners (the test server and Chrome's DevTools port).
-  On this host `docker run --cpus` fails (cgroup v2 in threaded mode)
-  and `--memory` is accepted but not enforced ("Limitation discarded"),
-  so the bound is the `timeout` wrapper and one container at a time.
-  Result: 7 of 7 passed; the whole container run took about 25 s.
+- The Jenkins browser stage uses the shared Flutter SDK and a headless
+  Chromium executable. `test/local_folder_opfs*_test.dart` exercises the
+  browser-specific code paths with the OPFS test hook enabled.
 - Timing check (phase 1b review P1B-1, 12.5):
   `test/local_folder_opfs_timing_test.dart` seeds 2,000 notes on OPFS,
   opens the folder with the real Web Locks wrapper, and times each route
@@ -140,80 +102,42 @@ JavaScript return-value bug of 2.5; 8.3 covers that in Chromium.
   command, after the OPFS test file. 0.1.200's full reads answered a
   single-note GET with the 8 s read deadline's 503 (hold 11 s); the
   numbers after the change are in 12.5.
-- Unreachable in production: the flag is a compile-time constant, and the
-  release builds pass only `APP_VERSION`
-  (`.github/workflows/frontend-pages.yml:63,73,83`,
-  `.github/workflows/portal-release.yml:134-156`), so the compiler drops
-  the branch. An optional CI guard greps each built `main.dart.js` for the
-  hook's marker string (Q13).
+- The release build omits the test define. Jenkins also checks each
+  bundled `main.dart.js` for test markers in
+  `deployment/jenkins/scripts/package_pages.sh` (Q13).
 - How OPFS handles answer `queryPermission` is **unverified** (U10); the
   hook does not depend on it.
-- Rerunnable scripts: `scripts/local_folder_verify/` (start with its
-  `README.md`) holds these recipes as scripts: the Chromium image, the
-  CI-equivalent run with the hook-string grep, these Chromium tests, the
-  e2e, Firefox, and U3 drivers, and the backend contract test, with their
-  0.1.202 baselines.
 
 ## 8.4 Contract fixtures (drift control)
 
-One sanitized backend response per (a) and (b) route lives in
-`frontend/notechondria_shared/test/fixtures/api_v1/`, and a unit test
-asserts that the local router returns the same keys and JSON types for
-the same request.
+The shared fixture directory is `frontend/notechondria_shared/test/fixtures/api_v1/`.
+The Flutter contract test sends the recorded requests through the folder
+router. The Django recorder in `backend/notes/test_api_contract.py` checks
+real serializer responses during `python manage.py test` on Jenkins and
+writes them to `backend/build/contract_responses/` inside the test container.
+Keys prefixed with `_` are metadata.
 
-- **Phase 1 fixtures are hand-written.** No host available to this work
-  can run the backend: `docs/AGENTS.md` bans local containers below 16 GB
-  RAM, and the host Python is 3.14 against 3.11-era pins. Each fixture is
-  built from the serializer or payload helper that renders its route:
-  `backend/notes/api.py` (`NoteSummarySerializer` `:344`,
-  `NoteDetailSerializer` `:423`, `CourseSerializer` `:450`,
-  `NoteVersionSerializer` `:573`, `CalendarFeedSerializer` `:631`),
-  `backend/creators/api.py` (the settings representation at `:395-428`),
-  and the payload helpers in `backend/notes/services.py` (for example
-  `note_session_payload` `:367`). Each one is checked against the
-  assertions in `backend/notes/tests.py` and `backend/creators/tests.py`.
-  A `_source` key names the serializer and the backend test it was
-  checked against; the comparison ignores keys that start with `_`.
-- **Q14's backend test is the CI recorder.** `backend/notes/test_api_contract.py`
-  runs in `backend-tests.yml` (`python manage.py test`). It seeds one
-  creator's data, calls each fixture's route with the Django test client,
-  and fails when a key or JSON type differs from the committed fixture.
-  It also writes every live response under
-  `backend/build/contract_responses/`, which an `actions/upload-artifact`
-  step publishes, so a fixture can be refreshed from CI without a local
-  backend. The fixture directory joins the workflow's `paths:` filter
-  (`.github/workflows/backend-tests.yml:16-19`), so a fixture-only change
-  runs the test.
-- **Format (0.1.200).** Each file holds `_source`, `_setup` (`empty`,
-  `course_and_note`, or `trashed_note`, seeded the same way through the
-  API on both sides), `request` (`method`, `path`, optional `body`, with
+- **Format.** Each file holds `_source`, `_setup` (seed data),
+  `request` (`method`, `path`, optional `body`, with
   `{course_id}`, `{note_id}`, and `{note_uuid}` replaced by the seeded
   ids), `status`, and `body`. `_folder_omits` lists dotted key paths the
   folder leaves out on purpose (the per-device settings of F08, also
   inside `app_settings`), and `_backend_route: false` marks the two routes
   below. Null on either side is compatible, and list elements are compared
   when both lists are non-empty. The Dart side is
-  `test/local_folder/fixtures_contract_test.dart`. Phase 1 has 21
-  fixtures; Q14's test passed against all 19 backend routes in a
-  `python:3.11-slim` container before the first push (12.4).
-- **Routes the backend does not have** (`GET /auth/session/`,
-  `POST /auth/logout/`, Q17) get no recorder. Their shapes come from the
-  client code that parses them. `_restoreSession` reads `authenticated`
-  and passes the whole map to `applyAuthPayload` (editor
-  `core/auth_flows.dart:174-177`, portal `core/bootstrap.dart:325-328`),
-  which reads `token` and `user` (`app_shell_session_mixin.dart:181-182`).
-  The session fixture is therefore `{"authenticated": true, "token":
-  "<the request's token>", "user": {<the GET /settings/ profile keys>,
-  "is_local_folder": true}}`. Logout's response is decoded and discarded
-  (editor `core/http_client.dart:695-704`), so its fixture is `{}`.
+  `test/local_folder/fixtures_contract_test.dart`. The current contract
+  covers 42 Django cases and two local auth fixtures. See the
+  [API specification](../../api/backend_api_spec.md).
+- **Session and logout (Q17).** The folder fixture includes
+  `authenticated`, `token: "local-folder"` and `user.is_local_folder`.
+  The folder logout fixture returns an empty object. Django also routes
+  both requests but omits the session token and returns 204 on logout.
+  The folder-specific fixtures remain excluded from the Django recorder.
 
 ## 8.5 Smoke-test checks
 
-CI runs only `test/smoke_test.dart` per app
-(`.github/workflows/frontend-pages.yml:59,69,79`). Each app adds
-`test/local_folder_smoke.dart` with `registerLocalFolderSmokeTests()`,
-called from `smoke_test.dart`'s `main`, so the CI file grows by two lines
-(planner's is already 767 lines).
+Jenkins runs the full app suites. The folder smoke checks are registered
+from the app smoke tests.
 
 - **Harness.** Each folder-mode check boots
   `NotechondriaApp(localFolder: LocalFolderController.forTest(...))` over
@@ -338,11 +262,12 @@ called from `smoke_test.dart`'s `main`, so the CI file grows by two lines
 9. Move or rename the folder; the not-found message appears; re-pick works.
 10. Attachments, covers, and the avatar render, also in the planner and
     portal note viewers.
-11. `.ics` import; URL subscribe to a Google calendar shows the CORS
-    message; a CORS-enabled feed works.
-12. `.nchron` export, then import into a new empty folder: identical tree
-    except a new `folder_id`.
-13. GitHub push with a fine-grained token; the token is in no file or log.
+11. Import a local `.ics` file. A URL subscription or refresh should
+    stop without a network request.
+12. Export `.nchron` and restore into an empty folder. Verify the managed
+    files, exclusions, new `folder_id` and `restored_from_folder_id`.
+13. Check that the folder requires no GitHub token. Verify the archive
+    excludes credential fields, calendar subscriptions and unrelated files.
 14. Same flow at `http://127.0.0.1:9068`. With "Remember this folder" on,
     a second app opened in a new tab opens the folder without a prompt
     while the first tab is still open; with it off, each app asks once

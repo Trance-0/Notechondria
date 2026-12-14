@@ -1,18 +1,15 @@
 # Local folder storage mode (design)
 
-Status: Phase 1 (foundation, section 9.1) is implemented in 0.1.200:
-the storage core, transport, router, Phase 1 handlers, and widgets under
-`frontend/notechondria_shared/lib/src/`. No app is wired to it yet and no
-app shows the option; the differences from this text are in 12.4. Written against `main`
-at VERSION 0.1.199. Citations were first pinned at `6cd1f3be` and are
-re-pinned at HEAD `48988a20`. Between the two commits only
-`frontend/planner_app/lib/core/calendar.dart` and
-`frontend/planner_app/test/smoke_test.dart` changed, and their citations
-are updated. Browser facts were re-checked on 2026-10-17 against the
-sources in section 11.2. Paths are repo-root-relative. Anything not
-confirmed is marked **unverified** and collected in section 11.1. Items
-that need an owner decision are in section 10. Section 12 maps each
-finding of design reviews 1 and 2 to the section that resolves it.
+Editor, Library (`planner_app`) and Portal support a managed folder in
+compatible desktop browsers. For current behavior see [archive recovery](../export_format_v1.md),
+[the revision log](local_folder_mode/revision_log.md) and
+[follow-ups](local_folder_mode/deferred.md). Direct folder-to-GitHub
+sync is deferred. Use [course files](../integrations/course-repo-format.md)
+with a cloud account to bind a repository.
+
+This design records earlier decisions and tradeoffs. Unqualified source
+line references are historical, pinned to `48988a20` (0.1.199).
+Section 12 tracks implementation changes that supersede the original plan.
 
 The design spans nine files, all under the 1000-line cap:
 
@@ -63,13 +60,12 @@ locally and acts only as a dashboard for local services.
   (`backend/creators/services/github_sync.py:11-28`): one `.md` file plus a
   `.meta.json` sidecar per note, JSON for everything else, attachments as
   real files, and a `manifest.json` with a layout version. A `.nchron`
-  export carries both the v1 buckets and a verbatim copy of the folder.
+  export carries portable v1 data and a filtered snapshot of managed files.
 - **Multi-tab safety:** every write re-reads its files from disk under an
   exclusive Web Lock, multi-file writes go through a journal, and reads
   take the lock in shared mode (6.2).
-- **Feature matrix** (section 4): 44 features work fully locally (a),
-  5 work by calling a third party from the browser (b), 13 need a server
-  (c). One listed area (AI/LLM) has no feature today and is not counted.
+- **Feature matrix** (section 4) distinguishes in-page operations, remote
+  media and cloud-only services.
 - **Main risk:** the Pages origin `https://trance-0.github.io` is shared
   with other Trance-0 Pages projects (section 6.1). Same-origin code can
   reach a granted folder. v1 therefore passes no folder handle between
@@ -150,7 +146,7 @@ native builds. A slot keeps the shared widget generic, as
 
 | State | What the user sees |
 |---|---|
-| Qualified, not connected | Enabled button "Use a local folder (no account)" and one line: "Notes, courses, and planner data are saved as files in a folder you choose. No account is needed, and none of this data is sent to the Notechondria server." |
+| Qualified, not connected | **Use a local folder (no account)** with the explanation “Keep your library in a folder you choose. No account is needed. Your files stay on this device.” |
 | Qualified, a folder is already connected on this browser (2.10) | The same button, labeled "Use the connected folder '<name>'" |
 | Unqualified | The same button, disabled, followed by a copyable `FeedbackText` message for the first gap and the fallback line below |
 | Folder mode active | `AuthHub` is not shown (the app is in a signed-in state). Settings show a `LocalFolderStatusCard` instead (section 2.7) |
@@ -393,11 +389,10 @@ New shared module `frontend/notechondria_shared/lib/src/local_folder/`:
   `x-notechondria-backend: local-folder`. While the folder state is
   `opening` it holds requests; outside `active` it answers 503 (2.8
   rule 4). Deadlines run from request start (2.9).
-- `LocalBackendRouter` and handlers per area (notes, trash, courses,
-  planner, calendar, attachments, settings and auth, GitHub).
-- `StorageModeClient extends http.BaseClient`: routes by storage mode
-  (2.8). The (b) handlers make their third-party calls (GitHub, calendar
-  URLs) through a separate plain `http.Client` owned by the transport.
+- `LocalBackendRouter` dispatches requests to handlers for notes, trash,
+  courses, legacy planner data, attachments, settings and authentication.
+- `StorageModeClient` routes the API by storage mode (2.8). The folder
+  transport never requests a GitHub token or downloads a calendar URL.
 
 Flow: UI action, app method (for example `createNote`), `_post`,
 `send()` (logging), `_httpClient.post`, `StorageModeClient`,
@@ -436,7 +431,7 @@ authenticated`, ` 403 `, `403:`; design review 3 T2).
 ### 2.6 How "dashboard for local services" is met
 
 The local backend is the service. It owns IDs, validation, trash, history,
-recurrence expansion, search ranking, and activity aggregation, which are
+recurrence expansion and search ranking, which are
 the same responsibilities the Django backend has. The UI keeps calling the
 same `/api/v1` contract and only reads and renders responses.
 
@@ -448,8 +443,7 @@ the browser's own loads of absolute `https` image URLs that a note body
 or an adopted profile already contains (F32); and the portal's startup
 image when the user set it to a remote URL, a per-device preference
 (`frontend/portal_app/lib/components/custom_splash_overlay.dart:67-79`,
-F63). Class (b) calls go straight to the named third party (GitHub, a
-calendar host).
+F63).
 
 The service lives inside each app's page rather than in a separate
 process. Because it speaks the backend contract, the same router could
@@ -542,7 +536,7 @@ open any network listener.
   quotas) that all apps on the origin share.
 - Settings, signed-in block: a shared `LocalFolderStatusCard` (folder name,
   permission state, last scan, folder file counts and bytes from the index
-  (F48), Rescan, Reconnect or Choose again, Export, Check
+  (F48), Rescan, Reconnect or Choose again, Save archive, Check
   for updates, Disconnect, and a collapsed "Cloud-only features" list with
   the class (c) messages) replaces the profile/Casdoor/API-key rows. The
   class (c) controls are disabled by passing null callbacks where
@@ -600,12 +594,10 @@ These sections are in
 
 ### 3.1 Tree
 
-The layout is a superset of the GitHub data-sync layout
-(`backend/creators/services/github_sync.py:11-28`,
-`docs/integrations/github-sync.md:39-62`), which already follows the
-portable-archive rule in `docs/client/editor_app.md:14-18,50-53`
-(Markdown for prose, JSON/frontmatter for metadata, media as normal files;
-"local folder flows" are listed there as an adapter of the same shape).
+The folder extends the [GitHub account backup layout](../integrations/github-sync.md#what-a-push-saves).
+It keeps prose in Markdown, metadata in JSON or frontmatter and media in
+ordinary files. See the [archive format](../export_format_v1.md) for the
+portable snapshot and exclusions.
 
 ```
 <chosen folder>/
@@ -636,7 +628,7 @@ portable-archive rule in `docs/client/editor_app.md:14-18,50-53`
 │       ├── cover.<ext>
 │       ├── attachments.json    id, uuid, filename, content_type, size_bytes, created_at
 │       └── attachments/<sanitized original filename>
-├── recycle_bin.json            pointer list, as in the GitHub layout
+├── recycle_bin.json            local pointers to trashed notes
 ├── trash/
 │   └── notes/<stem>.md + <stem>.meta.json   (sidecar carries deleted_at)
 └── .notechondria/
@@ -649,11 +641,9 @@ portable-archive rule in `docs/client/editor_app.md:14-18,50-53`
   `github_sync._note_files` uses (`:184-242`). Notes added by hand with any
   file name are adopted: the app writes a sidecar next to the file and
   never renames it. Two files that claim one UUID are handled in 3.7.
-- Attachments keep their original (sanitized) file names so a user can
-  find them in a file manager. The GitHub layout uses
-  `attachments/<attachment-uuid>.<ext>` (`github_sync.py:282-286`); the
-  GitHub push in folder mode maps names, and the backend restore script
-  does not restore assets anyway (`backend/scripts/github_sync_restore.py:21-24`).
+- Attachments use sanitized filenames in folders. Cloud account backups
+  use `attachments/<attachment-uuid>.<ext>` and can include the binary
+  files when **Include assets** is enabled.
 - Chrome's write swap files (`<name>.crswap`, 3.4) can appear next to any
   file while it is written. Nothing in the app reads, counts, exports, or
   deletes them.
@@ -694,53 +684,28 @@ portable-archive rule in `docs/client/editor_app.md:14-18,50-53`
   ordinary Markdown viewers. The note codec rewrites them to the
   `nc-folder:` scheme on read and back on write (3.6).
 
-### 3.3 Interchange with `.nchron` (export format v1) and GitHub sync
+### 3.3 Interchange with `.nchron` and GitHub backups
 
-The v1 archive is a dump of `_LocalAppStore` buckets
-(`docs/export_format_v1.md:8-29`; writer
-`frontend/notechondria_shared/lib/src/utils/local_archive.dart:135-246`).
-The folder is shaped like the server data instead. Two rules make them
-interchangeable:
+The [archive format](../export_format_v1.md) describes the required v1
+buckets, validation and preview. The shared `folder_archive_bridge.dart`
+handles conversion in both directions.
 
-1. **Folder to `.nchron`.** The export writes the normal v1 bucket files,
-   derived from the folder (`drafts.json` holds every live note as a local
-   draft with `client_draft_id = fld_<uuid-hex>`, `courses.json` the
-   courses, `planner_events.json` and `calendar_feeds.json` the planner
-   data, `attachments/<client-id>/<file>` the bytes). It also adds an
-   optional `folder/` subtree with a verbatim copy of the folder, minus
-   `.notechondria/` and `*.crswap`. `readLocalArchive` builds a name map
-   and looks up only known entries (`local_archive.dart:273-275`), so v1
-   readers ignore `folder/`, and `docs/export_format_v1.md:39-43` allows
-   extra optional files without a version bump (decision D3). The copy
-   repeats attachment bytes that the v1 `attachments/` entries already
-   hold, so attachment-heavy archives are about twice as large.
-2. **`.nchron` to folder.** If `folder/` is present, restore it verbatim
-   into an empty folder (lossless round trip), with one exception: the
-   restore writes a new `folder_id` and keeps the original as
-   `restored_from_folder_id`. A restored folder therefore never shares a
-   lock name or a remembered-handle key with its source (3.7). Otherwise
-   map buckets to records the way the post-login push does (section 7.1).
-   Either way the import runs in chunks and writes `manifest.json` last
-   (6.2 R4).
-
-So folder, zip, folder is lossless; browser-local, zip, folder keeps
-everything browser-local mode has; folder, zip, browser-local keeps notes,
-courses, and planner data but drops history and sessions, which
-browser-local mode does not model. Attachments on that last path are U16:
-the base64-to-`LocalAttachmentStore` move runs once per browser
-(`frontend/editor_app/lib/core/local_persist.dart:51-55`), so imported
-bytes may stay in the localStorage drafts bucket.
-
-Because the folder is a superset of the GitHub data-sync layout, a cloned
-data-sync repository can be opened as a folder (Phase 4 "adopt" action,
-ID rules in 3.7), and the folder can be pushed to GitHub with the same
-layout (feature F49).
-
-Two doc-versus-code differences in `docs/export_format_v1.md` should be
-fixed when the bridge lands: the collision suffix is `__$i` in code
-(`local_archive.dart:179`) but `-<index>` in the doc (`:96`), and the doc
-says import first wipes local state (`:151-152`) while the editor import only
-replaces six buckets (`frontend/editor_app/lib/core/local_archive_io.dart:178-200`).
+1. **Export.** Read a verified snapshot under shared locks. Map active
+   notes to private drafts with IDs like `fld_<uuid-hex>` and include their
+   courses and queued attachments. Add a `folder/` subtree so another
+   folder can recover managed files including versions and trash. Media
+   may appear in both copies. Exclude unrelated files, hidden files, swap
+   files, calendar feeds, credentials, locks and journals.
+2. **Restore.** Select an empty folder and choose **Start from an archive**.
+   A folder snapshot gets a new `folder_id` and records its source as
+   `restored_from_folder_id`. A device archive instead gets new local IDs,
+   linked courses, Markdown files, sidecars and media. Review the counts
+   before confirming. Writes are chunked with `manifest.json` last.
+   An interrupted import can resume from the same file (6.2 R4).
+3. **Adopt a clone.** Select a local copy of a [GitHub account backup](../integrations/github-sync.md)
+   and explicitly choose **Adopt GitHub backup** (3.7). This uses the files
+   already on disk. It does not bind a remote repository. A [course ZIP](../integrations/course-repo-format.md)
+   is a separate Markdown source format for a cloud course.
 
 ### 3.4 to 3.8 Storage rules
 
@@ -759,36 +724,21 @@ These sections are in
 
 ## 4. Feature matrix
 
-The full matrix is in
-[`local_folder_mode/feature_matrix.md`](local_folder_mode/feature_matrix.md):
-4.1 lists the 66 method and path pairs the apps call with their
-folder-mode handling, 4.2 classifies 63 features (F01 to F63), and 4.3
-gives the counts. Result: 44 features work fully locally (a), 5 call a
-third party from the browser (b: F32 remote images, F42 CORS-enabled
-calendar URLs, F49 GitHub data-sync push, F51 course repo bind and import,
-F52 course repo sync), and 13 need a server (c: F01 Casdoor SSO, F02
-email/password login, F03 account linking, F04 registration and reset,
-F16 course subscriptions, F17 course transfer, F26 cross-user search, F28
-other users' shared notes, F29 public sharing, F43 calendar URLs without
-CORS, F45 public discovery, F50 GitHub App install, F53 MCP endpoint).
-F55 (AI/LLM) has no feature today and is not counted. Every (c) has a
-server-held secret, server-held accounts, cross-user or public data, or a
-connection the browser cannot make as its cause; none is a limit of the
-folder. Every (c) row has a 1.8 message and a fallback.
+The [feature matrix](local_folder_mode/feature_matrix.md) records folder
+support by route. The front page shows the user's notes and courses.
+Historical planner records remain readable. Folder mode supports local
+calendar files and does not fetch remote feeds. GitHub App installation,
+account backups and course repository operations require a cloud account.
 
 ## 5. Secrets
 
-- Credentials are never written to the folder, to a `.nchron` export, or
-  to logs. The folder may sit in a cloud-synced directory, and an archive
-  is a file users share. `local_archive.dart` strips nothing itself; its
-  comment makes stripping the caller's job (`local_archive.dart:67-68`).
-- The folder bridge (9.2) applies a key denylist to every JSON object it
-  exports (the v1 buckets and the `folder/` copy), to the GitHub push, and
-  to every write under `profile/`. Matching rule: keys are compared
-  case-insensitively as whole keys, never as substrings.
+- The archive writer filters known secret fields in portable data and
+  managed JSON files. Logs are redacted. User-authored text and files can
+  contain sensitive content. Keep unencrypted archives private.
+- `secret_denylist.dart` compares keys case-insensitively as whole keys.
   - Stripped: the exact keys `token`, `pat`, `secret`, `password`,
     `passphrase`, `authorization`, `cookie`, `credential`, `credentials`,
-    `api_key`, and `apikey`, and any key ending in `_token`, `_secret`,
+    `api_key`, `api_key_prefix`, `api_key_hash` and `apikey`, and keys ending in `_token`, `_secret`,
     `_password`, or `_key`. The suffixes cover `access_token`,
     `refresh_token`, `github_token`, `client_secret`, and `private_key`.
   - Exempt: `path` and any key ending in `_path`. `.nchron` attachment
@@ -800,31 +750,10 @@ folder. Every (c) row has a 1.8 message and a fallback.
     `patch`, `pattern`, `tokens_used`, and `keyboard_layout` must
     survive. A new benign key that ends in `_key` fails the test and must
     be added to an explicit exempt list.
-- The only (b) features that need a credential are F49, F51, and F52, which
-  use a GitHub fine-grained personal access token. F32 and F42 need none.
-  F55 does not exist; a future LLM key would use the same store.
-- How the user supplies it: in folder mode the GitHub card shows a token
-  field and a link to GitHub's fine-grained token page, with the scope the
-  App uses today (one repository, Contents read and write, Metadata read;
-  `docs/integrations/github-sync.md:33-37`). The token is checked with one
-  `GET https://api.github.com/user` before it is kept. Log lines name the
-  outcome and never the token, its prefix, or its length:
-  - "GitHub token stored for this session: Shared.LocalFolder.GitHub/token
-    — GET https://api.github.com/user accepted it as '<login>'; it is kept
-    in memory only." (or "remembered on this browser" with the opt-in)
-  - "GitHub token not stored: Shared.LocalFolder.GitHub/token — GET
-    https://api.github.com/user answered <status>."
-  - "GitHub push unavailable: Shared.LocalFolder.GitHub/token — no
-    fine-grained token is set for this session; paste one in the GitHub
-    card."
-- Where it lives (owner decision Q6):
-
-| Option | Exposure | Cost |
-|---|---|---|
-| Memory only (recommended default) | Gone on reload; reachable by same-origin script only while the page runs | Re-enter once per session |
-| "Remember on this browser": IndexedDB record through `Shared.Credentials` | Readable by any same-origin page (6.1), the same exposure today's cloud session token has in localStorage (`frontend/editor_app/lib/core/local_store.dart:275-285`) | None |
-| Remembered and encrypted with a passphrase (WebCrypto PBKDF2 and AES-GCM) | Protects the stored copy at rest; does not stop a same-origin script that hooks the running page | Passphrase prompt each session |
-| Desktop build with an OS keychain plugin | Outside the browser | Only with Q11 |
+- Older folders can contain private calendar subscription URLs. Keep
+  `planner/feeds.json` and cached feeds private. They are excluded from
+  folder exports. Folder mode has no GitHub credential store. The cloud
+  GitHub App handles repository access on the server.
 
 ## 6. Security and multi-tab behavior
 
@@ -860,11 +789,8 @@ This section is in
 This section is in
 [`local_folder_mode/testing.md`](local_folder_mode/testing.md):
 
-- 8.1 layers: unit tests (journal crash tests, two-transport concurrency,
-  duplicate identities, denylist, detail sentinels, routing table), CI
-  smoke tests, OPFS and Web Locks tests in a Playwright/Chromium
-  container on a host with at least 16 GB RAM (not GitHub CI unless the
-  owner adds a job, Q13), and manual checks;
+- 8.1 covers shared package tests, app suites, Chromium OPFS and Web
+  Locks checks on Jenkins, and the separate desktop browser checklist.
 - 8.2 the `MemoryFolderFs`, `MemoryFolderLocks`, and `MemoryFolderPlatform`
   fakes;
 - 8.3 the compile-time OPFS test hook, the lock tests, and where they run;
@@ -879,21 +805,11 @@ This section is in
 
 ## 9. Implementation phases and file plan
 
-See [`local_folder_mode/implementation_plan.md`](local_folder_mode/implementation_plan.md):
-9.1 phases 0 to 5 (spike, foundation, content, planner, interchange and
-multi-tab, GitHub), 9.2 about 46 new shared files totaling about 8,500
-library lines (largest about 400) with `dart.library.js_interop`
-conditional imports so VM tests and the native portal build compile, and
-the zone wrapper for each JavaScript callback, 9.3 changed files
-with their current sizes against the 1000-line cap, 9.4 the new
-`docs/AGENTS.md` rows (`Shared.LocalFolder`, `Shared.LocalFolder.Backend`,
-`Shared.LocalFolder.Archive`, `Shared.LocalFolder.GitHub`,
-`Shared.Credentials`, `Portal.Sync.Events`, plus a `local_folder` startup
-process) and the
-`session rejected:` sentinel, and 9.5 the docs to update. No app honors
-the shared mode key or shows the option before its routes exist: the
-editor from Phase 2, the planner and portal from Phase 3 (2.10 rule 1).
-Within a wired app, the GitHub card stays gated until Phase 5.
+See the [implementation plan](local_folder_mode/implementation_plan.md)
+for the original phases, file responsibilities and later changes. The editor
+exposed folder mode in Phase 2, followed by the planner and portal in Phase 3.
+The [revision log](local_folder_mode/revision_log.md) records the Phase 3
+handler choices, subsequent calendar restrictions and archive behavior.
 
 ## 10. Open questions and decisions
 
@@ -908,15 +824,10 @@ Each has a recommended default that the design assumes until answered.
 | Q3 | On `*.github.io`, persist the folder handle in IndexedDB? | Session only, with an unchecked "Remember this folder" opt-in and the warning in 6.1. Cost: each app asks for the folder once per page load, through "Choose '<name>' again" (2.9) |
 | Q4 | Serve the apps from a dedicated origin (custom domain for the Notechondria Pages site)? | Recommended; needs DNS and a base-href change in `frontend-pages.yml`, so it is a separate round. It removes the other Pages projects from the origin; uploaded `/media/` files share an origin only where the app and the backend do, as on the loopback preview and the self-host (6.1, Q19) |
 | Q5 | One folder shared by editor, planner, and portal, with an app's live cloud session taking precedence over it (2.10)? | Shared; a live cloud session wins and the app shows the notice |
-| Q6 | Where do credentials for (b) features live? | Memory only, opt-in "remember on this browser" (section 5) |
-| Q7 | Is a user-supplied fine-grained token acceptable for GitHub in folder mode? | Yes; the GitHub App flow stays cloud-only (F50) |
 | Q8 | Add an anonymous backend proxy for calendar URLs without CORS? | No; it reintroduces the server and an open fetch proxy. Use file import |
 | Q9 | Version banner in folder mode? | Hidden; a manual "Check for updates" in the status card sends one unauthenticated `GET /handshake/` to the saved cloud URL (2.8 rule 3) |
 | Q11 | Folder mode for the native desktop build through `dart:io` (it would also fetch calendar URLs without CORS)? | Follow-up after v1; until then the option is hidden on native builds (1.3) |
 | Q12 | Full-fidelity "move folder to cloud"? | Follow-up; interim paths in 7.3 |
-| Q13 | Add a CI step that fails if the OPFS test-hook marker is in a release bundle, and a Chrome-platform test job? | Add the grep guard. No Chrome job: OPFS tests run in the Playwright/Chromium container on a host with at least 16 GB RAM (8.3) |
-| Q14 | Add a backend test that checks the contract fixtures against the live serializers? | Yes, in Phase 1: it fails on a key or JSON-type difference and uploads the live responses as a CI artifact, so fixtures can be refreshed without a local backend (8.4) |
-| Q17 | The apps call `GET /auth/session/` and `POST /auth/logout/`, which the backend does not route (`backend/notechondria/api_urls.py:64-136`). Intended? | Out of scope here; the folder backend answers both. Track separately |
 | Q18 | Connecting moves this browser's drafts into the 30-day local recycle bin and its pushed planner items into a 30-day recovery list (7.1). Keep, or leave browser copies visible? | Keep the moves; visible copies would show every pushed portal event twice (`frontend/portal_app/lib/core/build_page.dart:97`) |
 | Q19 | On origins that serve both the apps and backend `/media/` (the loopback preview, the Docker self-host), serve uploads so they cannot run as same-origin pages (another host, `Content-Disposition: attachment`, or `Content-Security-Policy: sandbox`)? | Track as separate backend hardening; it also protects the cloud session token the editor and portal keep in localStorage today (6.1) |
 
@@ -926,7 +837,11 @@ Each has a recommended default that the design assumes until answered.
 |---|---|---|
 | D1 (was Q10) | The folder front page includes private notes | It is the user's own dashboard (F44) |
 | D2 (was Q15) | Debug logs and per-device preferences (theme, locale, API base URL, portal startup image) stay in browser storage, not the folder. Theme is per device in folder mode, so F08 syncs `app_settings` without these keys | They describe the device, not the data (3.1, F08, F63) |
-| D3 (was Q16) | `.nchron` gains the optional `folder/` subtree without a format bump | `docs/export_format_v1.md:39-43` allows extra optional files; cost: attachment bytes appear twice (3.3) |
+| D3 (was Q16) | `.nchron` adds an optional `folder/` snapshot | v1 readers use the portable buckets. Attachment bytes can appear twice (3.3). |
+| Q6, Q7 | Defer folder-to-GitHub sync and local credentials | Use structured archives and cloud course binding. See [#50](https://github.com/Trance-0/Notechondria/issues/50). |
+| Q13 | Isolate the OPFS test hook | Jenkins runs Chromium tests and checks the release bundles for test markers (8.3). |
+| Q14 | The API contract recorder checks 42 backend cases | See the [API specification](../api/backend_api_spec.md) and [#72](https://github.com/Trance-0/Notechondria/issues/72). |
+| Q17 | Django exposes the session and logout routes | Folder responses retain separate fixture shapes (8.4). |
 
 ## 11. Unverified items and sources
 
@@ -947,4 +862,5 @@ so that this document stays under the 1000-line cap:
 - 12.2 design review 2 (N1 to N16), one line per finding, the items
   resolved differently from the review's wording, and the other changes
   made while verifying;
-- 12.3 design review 3 (T3 to T8), resolved in Phase 1a.
+- 12.3 through 12.7 cover the third review, foundation, content and hardening.
+- 12.8 and 12.9 document Phase 3 decisions and current behavior.

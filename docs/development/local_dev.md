@@ -7,7 +7,7 @@ development and debugging.
 
 | Tool | Version | Notes |
 |------|---------|-------|
-| Flutter SDK | stable channel (>=3.24) | `flutter doctor` to verify |
+| Flutter SDK | 3.44.0 | `flutter doctor` to verify |
 | Python | 3.11+ | Backend only |
 | Docker & Docker Compose | latest | Full-stack or individual services |
 | Node.js | 20+ | GitHub Actions only (not needed locally) |
@@ -19,7 +19,10 @@ All three frontend apps live under `frontend/` and share the same workflow.
 ### Install dependencies
 
 ```bash
-cd frontend/editor_app
+cd frontend/notechondria_shared
+flutter pub get
+flutter gen-l10n
+cd ../editor_app
 flutter pub get
 ```
 
@@ -46,20 +49,18 @@ The dev server supports hot-reload. Press `r` in the terminal to reload,
 
 #### Pointing at a local backend
 
-By default the frontend reads `API_BASE_URL` from the compile-time
-`--dart-define`. During `flutter run` you can override it:
+By default the frontend reads `DEFAULT_API_URL` from the compile-time
+`--dart-define`. Loopback hosts use the same-origin API gateway. For another host, supply this option.
 
 ```bash
 flutter run -d chrome --web-port 9060 \
-  --dart-define=API_BASE_URL=http://localhost:9090/api/v1
+  --dart-define=DEFAULT_API_URL=http://localhost:9090/api/v1
 ```
 
-### Run tests
+### Verification
 
-```bash
-cd frontend/editor_app
-flutter test test/smoke_test.dart -r compact
-```
+Use [Jenkins](../testing/agent_remote_testing.md) for all tests, including Flutter,
+Django, CLI and browser checks. The generated translations stay out of Git.
 
 ### Build for production (local preview)
 
@@ -202,29 +203,16 @@ python manage.py runserver 127.0.0.1:9090
 
 The admin panel is at `http://localhost:9090/admin/`.
 
-### Run backend tests
-
-```bash
-cd backend
-python manage.py test --settings=notechondria.settings_test
-```
-
-Or with pytest:
-
-```bash
-cd backend
-python -m pytest
-```
-
 ## Full Stack (Docker Compose)
 
-To run everything together:
+Only use a development host with adequate resources. Check available memory and ports first, then build each service sequentially with limits as described in the project rules.
 
 ```bash
 cp sample.env .env
 # Edit .env as needed
 
-docker compose up --build -d
+docker compose --parallel 1 build
+docker compose up --no-build -d
 ```
 
 This starts the backend, database, nginx gateway, and all three frontend

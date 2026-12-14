@@ -2,14 +2,16 @@
 
 [Project Overview](readme.md)
 [Long-Form Agent Handoff](index.md)
-[TODO](TODO.md)
+[Working agreements](TODO.md)
 
 ---
 
 # Client (frontend apps)
 
+- [Structured archives](export_format_v1.md)
+- [Course templates and repository binding](integrations/course-repo-format.md)
 - [Editor app](client/editor_app.md)
-- [Planner app](client/planner_app.md)
+- [Library (Planner app)](client/planner_app.md)
 - [Portal app](client/portal_app.md)
 - [`notechondria_shared` package](client/notechondria_shared.md)
 
@@ -79,6 +81,7 @@ Release notes for each `0.1.x` update, in reverse chronological order. Each
 entry documents what shipped, why, and which files changed, so the docs site
 doubles as a changelog alongside the mdBook developer guide.
 
+- [0.1.204 - Knowledge library, bookmarks and portable course files](versions/0.1.204.md)
 - [0.1.203 - Local folder index cache extracted (L2A2-5)](versions/0.1.203.md)
 - [0.1.202 - Local folder mode in the planner and portal](versions/0.1.202.md)
 - [0.1.201 - Local folder mode in the editor](versions/0.1.201.md)

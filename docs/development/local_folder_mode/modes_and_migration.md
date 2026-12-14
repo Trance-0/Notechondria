@@ -459,11 +459,10 @@ folder never clears drafts.
 
 ### 7.2 Archives
 
-- `.nchron` into a folder: offered when connecting an empty folder,
-  through its own "Start from an archive" button whose `onPressed` opens
-  the file picker (1.3). Rules in 3.3; the import is chunked (6.2 R4).
-- Folder out to `.nchron`: the existing export action, which reads the
-  folder in folder mode (3.3), with the secret denylist (5).
+See [local data archives](../../export_format_v1.md) for device replacement,
+the managed `folder/` snapshot and restoration into an empty folder.
+Preview the source, destination and counts before confirming. Existing
+folder contents are never merged by the archive importer.
 
 ### 7.3 Switching modes without data loss
 
@@ -482,5 +481,5 @@ idempotent pushes. The connect-time moves are owner question Q18.
 |---|---|---|
 | browser-local, folder | Connect (7.1) | v1 |
 | folder, browser-local | Disconnect; optionally restore the pushed planner items (7.1) and import the folder's `.nchron` | v1 |
-| cloud, folder | Sign out of the cloud in that app (2.10 rule 2), connect the folder. Copying cloud data in: push GitHub data-sync, clone, open the clone (Phase 4 "adopt") | v1 manual; in-app copy is a follow-up |
-| folder, cloud | Interim: export `.nchron`, import it in browser-local mode, sign in; the post-login push uploads notes and courses (not history, sessions, events, or feeds). Or run `backend/scripts/github_sync_restore.py` on the folder (layout-compatible; needs an `ntc_` key; assets are not restored, `:21-24`) | Full-fidelity "move to cloud" is a follow-up (Q12) |
+| cloud, folder | Save a [cloud backup](../../integrations/github-sync.md), clone it locally, sign out and choose **Adopt GitHub backup** for the copy. | Manual, with explicit confirmation |
+| folder, cloud | Export `.nchron`, then restore the portable drafts and courses in device mode. Review the account and destination before signing in. Folder versions and trash stay in the snapshot. | Full-fidelity migration remains a follow-up (Q12) |

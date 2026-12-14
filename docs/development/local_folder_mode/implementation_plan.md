@@ -7,7 +7,9 @@ global: 2.8 to 2.10 and 7 are in `modes_and_migration.md`, 3.4 to 3.8 in
 `storage_rules.md`, 4 in `feature_matrix.md`, 6 in `security_and_tabs.md`,
 8 in `testing.md`, 11 in `unverified_and_sources.md`, and 12 in
 `revision_log.md`.
-Sizes are estimates.
+Sizes are estimates unless a row gives the count at shipment. The Phase 3
+handler sizes refer to 0.1.202. Later changes are in the
+[revision log](revision_log.md).
 
 ## 9.1 Phases
 
@@ -25,8 +27,8 @@ the shared mode key (main 2.10 rule 1), so it never calls a folder route
 that does not exist yet. Within a wired app, every control whose route
 arrives in a later phase or is cloud-only is gated with `cloudOnly(...)`
 (`cloudOnlyAction(...)` for a required action callback), the shared
-session mixin's helpers; the GitHub card is gated until Phase 5 (9.3),
-and F18's template restore stays gated (T7(f)). Both gates were placed
+session mixin's helpers. Both GitHub and F18's template restore stay
+cloud-only (9.3, T7(f)). Their gates were placed
 in Phase 1 and stay inert until an app's `localFolder` is set (12.4). The
 editor gets its option at the end of Phase
 2, the planner and portal at the end of Phase 3. Until an app's option
@@ -91,21 +93,18 @@ ships, nothing can write the key for it, so no feature flag is needed
    their own pool), sessions, search port, front page. Editor wiring (as
    listed above) and its app-level smoke checks. Show the option in the
    editor.
-3. **Planner.** Events and recurrence, deadlines, week view, heatmap,
-   calendar import, URL fetch with the CORS fallback, the
-   `client_local_id` upsert, and the connect-time push of browser-local
-   courses, events, and feeds with the recovery list (main 7.1). Planner
-   and portal wiring (as listed above), the `sizedImageBuilder` line in
-   both note viewers, the portal's `_NoteRoutePage` controller and
-   reconnect view, and their smoke files. Show the option in the planner
-   and portal.
+3. **Planner compatibility.** Phase 3 added recurrence, deadlines, the
+   week view, calendar import, `client_local_id` upserts and recovery of
+   pushed data. The planner and portal gained folder support in 0.1.202.
+   See [12.8 and 12.9](revision_log.md) for the original feed download
+   behavior and the later change to local files only.
 4. **Interchange and multi-tab.** `.nchron` bridge (new `folder_id` on
    restore, chunked import), change channel, `FileSystemObserver` and
    focus rescans, "adopt a GitHub data-sync clone". No handle handoff
    (main 6.2).
-5. **GitHub (b).** Credential store and token-based status, repos, push,
-   and course repo bind and import. The GitHub card's `cloudOnly(...)`
-   gate is replaced by the token-based card in folder mode.
+5. **Direct folder sync is deferred.** Use the [archive bridge](../../export_format_v1.md)
+   for user data and [course files](../../integrations/course-repo-format.md)
+   for cloud repository binding. Folder mode has no GitHub credential store.
 
 ## 9.2 New files
 
@@ -141,21 +140,19 @@ portal build compile (dart.dev recommends this condition over
 | `handlers/lookup.dart` | Index-backed note lookups with one re-read each, the listing refresh for notes the index lacks and for stored entries not yet compared with the disk, the sidecar check on re-read, the body re-stat of course delete, the write lookups' skip rule, batched reads (6.2 R2, R3; 12.5) | 220 | 1 |
 | `handlers/auth_settings.dart` | Handshake, settings with the per-device key filter (F08) and the multipart avatar (F09, 12.6), session (shape in 8.4), logout, Casdoor config | 248 | 1-2 |
 | `handlers/courses.dart` | Course routes; chunked course delete over notes, trashed notes, events, and feeds, after a stat of every note body (3.5, 12.5) | 318 | 1 |
-| `handlers/notes.dart` | Note and uuid routes, the 3.8 snapshot check (T7(j)), comment privatization on delete, the `note_search_score` ranking and the heatmap row of each created note (12.6) | 410 | 1-2 |
+| `handlers/notes.dart` | Note and uuid routes, the 3.8 snapshot check (T7(j)), comment privatization on delete, the `note_search_score` ranking (12.6) | 410 | 1-2 |
 | `handlers/trash.dart` | Trash list, restore, empty trash with the cascade (3.5) | 147 | 1 |
 | `handlers/history_sessions.dart` | History, snapshots, version restore with a `before_restore` snapshot, sessions (list, start, update), retention in two pools (3.8) | 304 | 2 |
 | `handlers/attachments.dart` | Attachments (id and uuid routes), covers, the avatar file, file-name sanitizing, the backend's size caps (3.6, 12.6) | 298 | 2 |
 | `search_score.dart` | Port of `note_search_score` including a `SequenceMatcher` ratio (autojunk on, no junk), checked against CPython `difflib` values (12.6) | 123 | 2 |
-| `handlers/activity.dart` | Front page and heatmap (Phase 2, 12.6); week view (Phase 3) | 174 | 2-3 |
-| `handlers/planner.dart` | Events, recurrence, deadlines, `client_local_id` upsert | 400 | 3 |
-| `handlers/calendar.dart` | Feeds, iCal storage, URL fetch, URL normalization, `client_local_id` upsert | 280 | 3 |
-| `pushed_items_store.dart` | Per-app 30-day recovery list for pushed planner items (main 7.1) | 80 | 3 |
-| `folder_archive_bridge.dart` | Folder and `.nchron` in both directions, new `folder_id` on restore, chunked import | 340 | 4 |
+| `handlers/activity.dart` | Local front page and compatibility reads for stored heatmaps | 125 | 2–3 |
+| `handlers/planner_records.dart` | Shared event and feed records, field parsing and serialization | 231 | 3 |
+| `handlers/planner.dart` | Events, recurrence, deadlines, week view, recent notes and `client_local_id` upserts | 351 | 3 |
+| `handlers/calendar.dart` | Calendar feeds, iCal storage, offline event reader and Phase 3 download rules (12.8) | 411 | 3 |
+| `folder_archive_bridge.dart` | Preview, export, conversion and resumable import into an empty folder using a new `folder_id` | 754 | 4 |
 | `change_channel.dart`, `change_channel_web.dart` | `BroadcastChannel`: the connect, disconnect, and switch messages (Phase 1, for the 2.10 rule 5 banners and the 2.9 switch notice), then change messages, `FileSystemObserver`, and focus rescans (Phase 4). No handle handoff (6.2) | 20 + 190 | 1, 4 |
-| `github_token_client.dart`, `handlers/github.dart` | `api.github.com` calls and the GitHub routes | 260 + 220 | 5 |
-| `credential_store.dart`, `credential_store_web.dart` | Memory and opt-in IndexedDB credential store | 80 + 90 | 5 |
 | `../components/local_folder_sign_in_option.dart` | Option widget for `AuthHub`, notice dialog, gesture order (main 1.3); English text until Phase 2 (12.4) | 265 | 1 |
-| `../components/local_folder_status_card.dart` | Settings card: folder counts and bytes (F48), Rescan, Reconnect, Check for updates, Disconnect, cloud-only list, busy and precedence lines; Export with the Phase 4 bridge | 244 | 1, 4 |
+| `../components/local_folder_status_card.dart` | Settings card: folder counts and bytes (F48), Rescan, Reconnect, Check for updates, Disconnect, cloud-only list, busy and precedence lines, Save archive with the Phase 4 bridge | 244 | 1, 4 |
 | `../components/local_folder_reconnect_view.dart` | Startup reconnect view with "Reconnect" and "Choose again", the refusal messages with "Switch to this folder", and the one-line banners (main 2.10 rule 5) | 245 | 1 |
 | `../utils/folder_aware_image.dart` | `folderAwareImageProvider` (`FolderImage` for `nc-folder:`, `NetworkImage` otherwise) and `folderAwareSvg` (`SvgPicture.memory` or `.network`, T4); reads only under `assets/`. Adds `flutter_svg` to the shared pubspec (12.6) | 265 | 2 |
 | `folder_snapshots.dart` | History index, the snapshot writer (its plans also serve the Phase 2 snapshot and restore routes), and the two-pool prune (3.8), moved into Phase 1 by T7(d) | 277 | 1 |
@@ -165,8 +162,8 @@ portal build compile (dart.dev recommends this condition over
 | `frontend/notechondria_shared/lib/local_folder_testing.dart` | Exports the memory fakes for tests only | 15 | 1 |
 | `frontend/{editor,planner,portal}_app/lib/core/local_folder_connect.dart` | Per-app startup step, precedence, connect push (token set before the course push, main 7.1); the callback gate is the shared mixin's `cloudOnly(...)` (12.4) | 90, 180, 160 | 2, 3, 3 |
 | `frontend/notechondria_shared/test/local_folder/*.dart` | Unit tests incl. `folder_journal_test.dart` and `concurrency_test.dart`, each file under 500 lines | 1,700 total | 1-5 |
-| `frontend/notechondria_shared/test/local_folder_opfs_test.dart` | Chromium OPFS and Web Locks tests (8.3); run in the 16 GB container, not in CI | 300 | 1, 2, 4 |
-| `frontend/notechondria_shared/test/local_folder_opfs_timing_test.dart` | Chromium timing check over 2,000 OPFS notes (8.3, 12.5); same container, not in CI | 230 | 1 |
+| `frontend/notechondria_shared/test/local_folder_opfs_test.dart` | Jenkins Chromium checks for OPFS and Web Locks (8.3) | 300 | 1, 2, 4 |
+| `frontend/notechondria_shared/test/local_folder_opfs_timing_test.dart` | Jenkins Chromium timing checks with 2,000 notes (8.3, 12.5) | 230 | 1 |
 | `frontend/notechondria_shared/test/fixtures/api_v1/*.json` | Hand-written from the serializers, each with `_source` (8.4) | n/a | 1-3 |
 | `backend/notes/test_api_contract.py` | Q14's CI recorder: compares each fixture with the live response and writes the responses for the artifact (8.4) | 200 | 1 |
 | `frontend/{editor,planner,portal}_app/test/local_folder_smoke.dart` | Smoke checks inside `http.runWithClient` (main 8.5) | 260 each | 1-3 |
@@ -185,7 +182,7 @@ Zone wrapper per JavaScript callback (main 2.5):
 | `focus` and `visibilitychange` listeners | `change_channel_web.dart` | the captured zone's `bindUnaryCallbackGuarded<Event>` | Void listeners |
 | Lock-wait timeout | `folder_lock_web.dart` | none: `AbortSignal.timeout(ms)` | No Dart callback |
 | Picker, permission, and file promises | `folder_fs_web.dart`, `folder_pick_flow.dart` | none: `JSPromise.toDart`, awaited in Dart | The continuation is a Dart future, already bound to the awaiting zone |
-| IndexedDB request `onsuccess`, `onerror`, `onupgradeneeded`; transaction `oncomplete`, `onerror`, `onabort` (T5) | `handle_store_web.dart` (Phase 1), `credential_store_web.dart` (Phase 5) | the captured zone's `bindUnaryCallbackGuarded<Event>` (`bindListener`) | Void listeners. Bodies only complete a `Completer`, except `onupgradeneeded`, which creates the object store synchronously, because the upgrade transaction is active only while that event is dispatched |
+| IndexedDB request `onsuccess`, `onerror`, `onupgradeneeded`; transaction `oncomplete`, `onerror`, `onabort` (T5) | `handle_store_web.dart` (Phase 1) | the captured zone's `bindUnaryCallbackGuarded<Event>` (`bindListener`) | Void listeners. Bodies only complete a `Completer`, except `onupgradeneeded`, which creates the object store synchronously, because the upgrade transaction is active only while that event is dispatched |
 
 ## 9.3 Changed files
 
@@ -203,9 +200,9 @@ Current sizes matter because of the 1000-line cap (AGENTS.md 1.6).
 | `frontend/notechondria_shared/lib/src/components/note_cover_image.dart` (205) | Use `folderAwareImageProvider` at `:53` | +2 |
 | `frontend/notechondria_shared/lib/l10n/app_en.arb` (694), `app_zh.arb` (554) | About 45 strings each; moved to Phase 2, when the editor shows the option (12.4) | +90 each |
 | `frontend/editor_app/lib/app_shell.dart` (824), `frontend/planner_app/lib/app_shell.dart` (932), `frontend/portal_app/lib/app_shell.dart` (882) | Controller owner (main 2.5, 2.7): `NotechondriaApp.localFolder`; in `_NotechondriaAppState` the `_localFolder` field next to `_client` and the `_client` default over `_localFolder.httpClient` (editor `:52-53`, planner `:38-39`, portal `:38-39`); `AppShell.localFolder`, passed at `home: AppShell(` (editor `:94`, planner `:82`) and in the portal's `_buildShell` (`:92-105`); portal only: `_NoteRoutePage(localFolder: ...)` at `:121`. Phase 1 (0.1.200) added only `LocalFolderController? get localFolder => null` to each `_AppShellState` (T7(c), +3 each) | +9 each (portal +10) |
-| `frontend/planner_app/lib/app_shell.dart` (932, same file) | Folder gating where the pages are built: `offlineMode: false` for the learner page (`:770`), and in `_SettingsPage(...)` (`:814` onward) the Casdoor, login, API-key, and pull-cloud callbacks (`:814-858`) and `onOfflineModeChanged` (`:858`) wrapped in `cloudOnly(...)`, with the folder Disconnect passed as `onLogout`; `githubSyncCardBuilder` (`:897`) wrapped in `cloudOnly(...)` until Phase 5; `onPing` passed (main 2.7). Done in Phase 1, inert: the GitHub builder and `onRestoreTemplateCourses: cloudOnlyAction(...)` (T7(f)) | +12 |
-| `frontend/editor_app/lib/core/build_helpers.dart` (855) | The same gating: learner `offlineMode` at `:595`, `_SettingsPage(...)` callbacks at `:599-627`, `onOfflineModeChanged` at `:746`, `githubSyncCardBuilder` at `:696` (until Phase 5), `onPing`. Done in Phase 1, inert: the GitHub builder and the template restore | +14 |
-| `frontend/portal_app/lib/core/build_page.dart` (277) | The same gating: learner `offlineMode` at `:63`, `_SettingsPage(...)` at `:119-176` (`onOfflineModeChanged` at `:163`), `githubSyncCardBuilder` at `:240` (until Phase 5), `onPing`. Done in Phase 1, inert: the GitHub builder and the template restore | +14 |
+| `frontend/planner_app/lib/app_shell.dart` (932, same file) | Folder gating where the pages are built: `offlineMode: false` for the learner page (`:770`), and in `_SettingsPage(...)` (`:814` onward) the Casdoor, login, API-key, and pull-cloud callbacks (`:814-858`) and `onOfflineModeChanged` (`:858`) wrapped in `cloudOnly(...)`, with the folder Disconnect passed as `onLogout`; `githubSyncCardBuilder` (`:897`) wrapped in `cloudOnly(...)` in folder mode; `onPing` passed (main 2.7). Done in Phase 1, inert: the GitHub builder and `onRestoreTemplateCourses: cloudOnlyAction(...)` (T7(f)) | +12 |
+| `frontend/editor_app/lib/core/build_helpers.dart` (855) | The same gating: learner `offlineMode` at `:595`, `_SettingsPage(...)` callbacks at `:599-627`, `onOfflineModeChanged` at `:746`, `githubSyncCardBuilder` at `:696` (cloud only), `onPing`. Done in Phase 1, inert: the GitHub builder and the template restore | +14 |
+| `frontend/portal_app/lib/core/build_page.dart` (277) | The same gating: learner `offlineMode` at `:63`, `_SettingsPage(...)` at `:119-176` (`onOfflineModeChanged` at `:163`), `githubSyncCardBuilder` at `:240` (cloud only), `onPing`. Done in Phase 1, inert: the GitHub builder and the template restore | +14 |
 | `_SettingsPage` in editor `frontend/editor_app/lib/modules/settings.dart` (827), planner `frontend/planner_app/lib/modules/settings.dart` (936), portal `frontend/portal_app/lib/modules/settings.dart` (788) | `Future<PingResult> Function()? onPing` field and parameter; the ping call sites (editor `modules/settings_build.dart:326`, planner `modules/settings.dart:645`, portal `modules/settings.dart:475`) become `onPing: widget.onPing ?? () => pingBackend(widget.apiBaseUrl)` | +2 each; call sites 0 |
 | `frontend/portal_app/lib/components/note_route_page.dart` (121) | `localFolder` parameter, a listener, `LocalFolderReconnectView` while the folder is pending, and `_load()` again on `active` (main 2.7) | +15 |
 | `frontend/editor_app/lib/core/http_client.dart` (918), `frontend/planner_app/lib/core/client.dart` (961), `frontend/portal_app/lib/core/client.dart` (865) | `_httpClient.send(request)` at the multipart sites; done in 0.1.200 | 0 |
@@ -217,19 +214,12 @@ Current sizes matter because of the 1000-line cap (AGENTS.md 1.6).
 | `frontend/planner_app/lib/components/note_viewer.dart` (138), `frontend/portal_app/lib/components/note_viewer.dart` (154) | `sizedImageBuilder: _localAttachmentImageBuilder` on `MarkdownBody` (`:116`, `:122`) | +1 each |
 | Settings entry points: editor `settings_build.dart:129-136`, planner `settings.dart:445-450` (936), portal `settings_build.dart:162-167` | Pass `localFolderOption`; insert the status card | +3 each |
 | `frontend/*/test/smoke_test.dart` (244, 767, 314) | Call `registerLocalFolderSmokeTests()`; the editor's since 0.1.200 | +2 each |
-| `.github/workflows/backend-tests.yml` | Add the fixture directory to `paths:` (`:16-19`) and an `actions/upload-artifact` step for `backend/build/contract_responses/` (main 8.4); done in 0.1.200 | +6 |
+| `deployment/jenkins/scripts/test_backend.sh` | Runs Django tests, including the contract recorder (8.4) | — |
 
-GitHub card gate (until Phase 5). The three build sites pass
-`githubSyncCardBuilder: _token != null ? () => GithubSyncExperimentalCard(...) : null`,
-and in folder mode `_token` is `local-folder`, so without the gate the
-card would load `/integrations/github/status/` in `initState`
-(`frontend/notechondria_shared/lib/src/components/mcp_skill_section.dart:249-252`)
-and show a 501 before Phase 5 adds the handler. With the builder wrapped
-in `cloudOnly(...)`, it is null in folder mode: the editor and planner
-fall back to the callback-less card (`modules/settings_pages.dart:787-788`,
-`modules/settings.dart:528-529`), whose `_refreshStatus` returns without
-a request (`mcp_skill_section.dart:267-271`), and the portal omits the
-card (`modules/settings_pages.dart:711`).
+The shared session mixin gates the GitHub card in folder mode. A folder
+session uses `local-folder` as its token, so checking only for a nonempty
+token would trigger a cloud status request. The course files card also
+requires an online account.
 
 Files near the cap:
 
@@ -268,8 +258,6 @@ gate touch it), `frontend/notechondria_shared/lib/src/components/storage_usage_c
 | `Shared.LocalFolder` | `notechondria_shared` local-folder controller: qualification, picker, permissions, handle store, scan, lock, change channel | `qualify`, `pick`, `connect`, `permission`, `restore_handle`, `scan`, `rescan`, `observe`, `lock`, `read`, `write`, `journal`, `version_check`, `disconnect` |
 | `Shared.LocalFolder.Backend` | In-page `/api/v1` implementation (`LocalFolderTransport`, router, handlers) | `route`, `unsupported`, `notes`, `courses`, `planner`, `calendar.fetch`, `attachments`, `settings`, `search`, `front_page` |
 | `Shared.LocalFolder.Archive` | Folder and `.nchron` bridge | `import`, `export`, `validate` |
-| `Shared.LocalFolder.GitHub` | Token-based GitHub calls from the browser | `token`, `repos`, `push`, `course_import` |
-| `Shared.Credentials` | In-browser store for (b) credentials | `store`, `load`, `clear` |
 | `Portal.Sync.Events` | portal planner-event sync (`core/settings_actions.dart`, `core/maintenance_actions.dart`) and the connect-time push (main 7.1) | `create`, `toggle`, `edit`, `push` |
 
 Also:
@@ -302,17 +290,16 @@ Also:
   the other `development/` entries (`:38-44`).
 - `docs/development/storage_model.md`: add the folder tier to the TL;DR
   table and the frontend storage section.
-- `docs/export_format_v1.md`: document the optional `folder/` subtree and
-  fix the two doc-versus-code differences (main 3.3).
-- `docs/integrations/github-sync.md`: the token path in folder mode and the
-  shared layout.
+- [Archive format](../../export_format_v1.md) covers both device data
+  and the optional managed `folder/` snapshot.
+- [GitHub Sync](../../integrations/github-sync.md) covers account backups.
+  [Course files](../../integrations/course-repo-format.md) covers templates,
+  ZIP export and binding through the cloud account.
 - `docs/deployment/local_preview.md`: recommend the loopback origin for
   folder mode.
-- `docs/api/backend_api_spec.md`: refresh against
-  `backend/notechondria/api_urls.py`, since the fixtures and handlers treat
-  it as the contract (Q14).
+- [API specification](../../api/backend_api_spec.md) covers the 42 Django
+  contract fixtures and the two folder-only fixture shapes (Q14 and Q17).
 - `README.md`, `docs/readme.md`, `frontend/AGENTS.md` ("Current shape"):
   a new storage tier is a material change (AGENTS.md 2.6).
-- `docs/TODO.md`: track phases and the planner push items it already lists
-  (`docs/TODO.md:400-410`).
+- [Deferred findings](deferred.md) and the linked issues record review follow-ups.
 - `docs/versions/<v>.md` and `docs/LLM_CHECK.md` each round.

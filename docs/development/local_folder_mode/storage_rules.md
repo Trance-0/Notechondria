@@ -8,6 +8,10 @@ tree and file formats are in main 3.1 and 3.2. The locking rules R1 to R5
 that every operation below runs under are in
 [`security_and_tabs.md`](security_and_tabs.md) (section 6.2).
 
+**Calendar privacy.** Older `planner/feeds.json` files may contain
+subscription URLs that grant access to a private calendar. Keep them
+private. Folder archives omit feed records and cached `.ics` files.
+A new subscription or refresh is rejected in folder mode.
 ## 3.4 Writes
 
 - **Single file.** `createWritable()`, then `write()`, then `close()`.
@@ -21,8 +25,8 @@ that every operation below runs under are in
 - **Swap files.** Chrome places the temporary file next to the target,
   named `<name>.crswap` (U17). It disappears on `close()` or `abort()`;
   a tab that crashes mid-write can leave one behind. The scanner (3.8),
-  the index, the folder counts in the status card (F48), the `.nchron` export, and the
-  GitHub push ignore every `*.crswap` entry. The app never deletes one,
+  the index, the status card counts (F48) and the `.nchron` export
+  ignore every `*.crswap` entry. The app never deletes one,
   because Chrome owns it.
 - **Why not temp file plus rename.** `FileSystemHandle.move()` exists only
   on file handles in Chrome and its overwrite behavior is unverified (U5).
@@ -279,7 +283,9 @@ folder's per-day counts in `planner/heatmap.json` stay as they were.
   <new>." The same rule applies to two course files with one `id` or one
   `client_course_id`, and to duplicate `id`s inside a `planner/*.json`
   file.
-- **Adopting a GitHub data-sync clone** (Phase 4). Its sidecars and course
+- **Adopting a GitHub data-sync clone** (Phase 4). Select a local copy and
+  confirm **Adopt GitHub backup**. This is a local conversion. Direct folder
+  sync is deferred. The backup's sidecars and course
   files carry the server's `id`s
   (`backend/creators/services/github_sync.py:167`, `:226`). They are unique
   per kind because they come from one account, so adopt keeps them and

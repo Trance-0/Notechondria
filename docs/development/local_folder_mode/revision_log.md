@@ -17,8 +17,8 @@ from the main document in revision 2, together with section 11 (now in
 
 ## 12.1 Revision log (design review 1)
 
-Review: `.agents/tasks/design-review.json` and `.agents/tasks/design-review.md`
-(verdict CHANGES_REQUESTED). This table is kept as written at revision 1.
+Design review 1 requested changes. This table records the original
+resolutions. See [deferred findings](deferred.md) for follow-ups.
 Where revision 2 changed a resolution, 12.2 says so: the zone binding of
 L3 (N2), the bound claim of M3 (N8), and the dedicated-origin handoff of
 M10 (N4).
@@ -68,10 +68,8 @@ Resolved differently from the review's literal wording:
 
 ## 12.2 Revision log (design review 2)
 
-Review: `.agents/tasks/design-review-2.json` and
-`.agents/tasks/design-review-2.md` (verdict CHANGES_REQUESTED: 4 MEDIUM,
-12 LOW; H1 and M10 of review 1 partially resolved). Each finding was
-checked against the code at `48988a20` before it was resolved.
+Design review 2 recorded four medium and twelve low findings. Each was
+checked against `48988a20`. Follow-ups are in [deferred findings](deferred.md).
 
 | ID | Resolution | Sections |
 |---|---|---|
@@ -142,9 +140,8 @@ Also changed while verifying:
 
 ## 12.3 Design review 3, resolved in Phase 1a
 
-Review: `.agents/tasks/design-review-3.json` and
-`.agents/tasks/design-review-3.md` (verdict APPROVED, LOW findings T1 to
-T8). T1 (Phase 3), T2 (Phase 2), and T4 (Phase 2) stay with their phases.
+Design review 3 approved the design with eight low findings (T1–T8).
+T1 went to Phase 3 and T2 and T4 went to Phase 2.
 
 | ID | Resolution | Where |
 |---|---|---|
@@ -154,8 +151,7 @@ T8). T1 (Phase 3), T2 (Phase 2), and T4 (Phase 2) stay with their phases.
 | T7 | (a) to (j) decided in one list | 9.1 Phase 1; (a, b, d, e, g, h, i, j) coded in Phase 1a, (c, f) land with the app wiring and handlers |
 | T8 | U18 row, the "mode changes" sentence, and the `backend-tests.yml:16-19` citations | 1.4, 2.8, 8.4, 9.3 |
 
-Phase 1a code review (`.agents/tasks/phase1a-review.json`, P1A-1 to
-P1A-6), resolved in the same phase:
+Phase 1a resolved P1A-1 through P1A-6 in the same phase.
 
 | ID | Resolution | Where |
 |---|---|---|
@@ -191,9 +187,8 @@ kept and the design text changed in the same commit:
 
 ## 12.5 Phase 1 review follow-ups (after 0.1.200, before Phase 2)
 
-The Phase 1b review (`.agents/tasks/phase1b-review.json`, P1B-1 to
-P1B-5) and the open item of the 1a review (P1A-7), resolved before Phase
-2 shows the option. The option is still hidden, so no app changes.
+The Phase 1b findings P1B-1 through P1B-5 and Phase 1a's remaining P1A-7
+were resolved before Phase 2 exposed the option. See [follow-ups](deferred.md).
 
 | ID | Resolution | Where |
 |---|---|---|
@@ -204,9 +199,8 @@ P1B-5) and the open item of the 1a review (P1A-7), resolved before Phase
 | P1B-5 | Tests for the session mixin's folder branches (`applyAuthPayload`, the `logout()` guard, `disconnectFolder()`, `cloudOnly`, `cloudOnlyAction`), a throwing `prepare`, the write-start deadline, and the transport-level R3 path | 8.1; `test/local_folder/app_wiring_test.dart`, `transport_test.dart` |
 | P1A-7 | Closed in 0.1.200 by the per-character fold (12.4); the review's `invalid to\u212Aen` case is now in `messages_test.dart`. The scrub now resumes at the second character of a match instead of after the whole match, so overlapping sentinels ("invalid token_not_valid") are all broken | 2.5; `folder_messages.dart` |
 
-The review of these changes (`.agents/tasks/review-2a.json`, L2A-1 to
-L2A-7) found that the index, now the source of list rows, was trusted
-where it could be out of date. Its fixes:
+Review L2A-1 through L2A-7 identified cases where list rows could use a
+stale index. The related follow-ups are in [deferred findings](deferred.md).
 
 | ID | Resolution | Where |
 |---|---|---|
@@ -254,3 +248,34 @@ behaviour change.
 | L2A2-5 | The in-memory index cache moved out of `local_folder_controller.dart` into a new `FolderIndexCache` in `lf/folder_index_cache.dart`: the index state (`_index`, the unverified set, the scan-time change log, the flush timer and dirty flag, scan progress) and its methods (`setIndex`, `scan`, the scanner factory, `isUnverified`, `updateIndex`, the coalesced `_scheduleFlush`, `flushIndex`). The class is controller-free like `folder_index.dart`, reading the controller's live folder, record, lock name, and `active` state through accessor callbacks as `FolderScanner` takes its collaborators, and calling back into `notifyListeners`. The controller keeps thin `index`/`progress`/`isUnverified`/`updateIndex`/`flushIndex`/`rescan` delegators, so the transport, the router `RouteContext`, the handlers, and the tests are unchanged; `kIndexFlushDelay` moved with the cache and is re-exported from the controller file. The controller dropped from 892 to 788 lines | 3.8, L2A-1, L2A-2, 6.2 R1 R2 R4; `local_folder_controller.dart`, `folder_index_cache.dart` |
 | 202-N6, 201-N7 (#33) | A `planner/events.json`, `feeds.json`, or `sessions.json` that exists but is not a records file (invalid JSON, a scalar, or its list key holding a non-list) still reads as empty, but every write to it answers 503 `unreadableFolderFile` and leaves the file byte for byte (`PlannerFile.encode`, `readSessions(forWrite:)`). Empty trash and course delete already skip such a file. `planner/heatmap.json` is a derived count, so a bad one does not block note creates: the note saves, the file is kept, and `heatmapNotUpdated` is logged. A create whose `client_local_id` names a record with an unreadable `event_date` answers 409 `eventDateUnreadable` instead of adding a second copy | 3.5, 6.2 R2, 7.1; `handlers/planner_records.dart`, `handlers/planner.dart`, `handlers/history_sessions.dart`, `handlers/activity.dart` |
 | 202-N9 (#34) | The portal and the editor override `clearAppSpecificSessionFields` as the planner does: on a Disconnect (still in folder mode while the session clears) they drop every folder row from memory (portal: front page, courses, activity, the week, feeds, course and learner notes, selections; editor: front page, courses, course and learner notes, selections) and put back the rows cached in `local_cache`, so the signed-out reload cannot persist a folder row even when only some of its cloud requests succeed. A cloud logout is unchanged (the portal still clears only its planner events; the editor clears nothing extra). Smoke checks answer one cloud route (`/front-page/` in the portal, `/courses/` in the editor) so the reload marks the cache updated | 2.7, 2.10 rule 4; `editor_app/lib/core/local_folder_connect.dart`, `portal_app/lib/core/local_folder_connect.dart` |
+
+## 12.8 Phase 3 planner compatibility (0.1.202)
+
+The planner and portal gained the folder option. The [implementation plan](implementation_plan.md)
+records the three handlers as shipped. This entry closes the historical
+documentation gap in [#43](https://github.com/Trance-0/Notechondria/issues/43).
+
+- A new or changed subscription URL or `PATCH` with `{"refresh":true}` downloaded a feed.
+  `GET` read cached files only because a shared read lock cannot write
+  (6.2 R1). The client imposed a 5 s timeout and a 5 MB size check.
+  The browser could buffer the response before checking size. An opaque
+  `ClientException` suggested the F43 cross-origin failure but could not
+  establish its cause.
+- The shared offline reader interpreted all-day events as local days and
+  `TZID` times in the device's zone. It used `(untitled event)` when a title
+  was missing and did not expand `RRULE`.
+- `GET /activity/` returned the ten most recently edited notes. The front page used
+  `planner_event_payload` for `upcoming_events`.
+
+## 12.9 Current behavior
+
+The knowledge feed contains courses and notes. Historical activity routes and
+saved records remain readable for compatibility. Opening or editing a note
+does not update a folder heatmap. Folder clients no longer download calendar
+URLs. A URL-only subscription or refresh request returns 400. Local `.ics` import and
+reading previously cached events remain available.
+
+[Structured archives](../../export_format_v1.md) support device and folder
+recovery. Adopting a GitHub account backup is an explicit local action.
+[Course repository binding](../../integrations/course-repo-format.md) uses the
+cloud GitHub App. Direct folder sync and local GitHub credentials are deferred.

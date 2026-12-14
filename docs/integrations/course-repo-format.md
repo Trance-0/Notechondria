@@ -1,55 +1,66 @@
-# Course-repo format (adapter standard)
+# Course files and GitHub
 
-Notechondria binds a **course** to a **GitHub repo** so the app is a text
-editor over that repo, with the **backend as source of truth** and a
-lazy commit/sync back to the repo. This document is the standard for how
-an existing documentation repo is mapped onto a course.
+A course groups notes by topic. You can start with two linked Markdown files, edit the notes in Notechondria and keep the source in your own repository. A course ZIP carries one course's text. For a device or folder backup, use a [`.nchron` archive](../export_format_v1.md). For a cloud account backup, use [GitHub Sync](github-sync.md) with a separate private repository.
 
-## Principle: adapt, don't restructure
+## Start from the template
 
-The binding is an **adapter**, not a required folder layout. You point it
-at an existing docs project (VitePress, Nextra, Docusaurus, GitBook, or
-plain markdown) and it reads your markdown where it already lives. It
-**never** moves or renames files, and on sync it **only ever writes
-markdown** files that map to course notes — build config
-(`.vitepress/`, `docusaurus.config.js`, …), framework code, CI
-workflows, and non-markdown assets are never touched. So a bound repo
-still deploys to its own site (its CI/CD is untouched) *and* renders on
-Notechondria from the same files.
+1. While online, sign in to the cloud app and open **Settings → Developer → Course files and GitHub**. Choose **Create from template** and enter a title, such as *Field notes*. The app creates an overview linked to a first note, in English or Chinese according to the app language. GitHub is optional at this stage.
+2. Choose **Export Markdown ZIP**. Open `course-<id>.zip` and review its contents before sharing. It includes your active notes and posts, including private text, titles, source frontmatter and module folders. Attachments, comments, note history and account settings stay out of the ZIP.
+3. Extract the files at the root of a dedicated private repository and commit them to its default branch. The file tree should look like this, without an extra `course-<id>` directory.
 
-> **MDX** (`.mdx`) is **not supported yet** — such files are skipped and
-> reported as a warning. Tracked in `docs/TODO.md`.
+   ```text
+   notechondria.course.yaml
+   notes/
+     basics/
+       index.md
+       first-note.md
+   ```
 
-## Config file: `notechondria.course.yaml`
+4. In the [web app](https://trance-0.github.io/Notechondria/portal/), on the **GitHub App and private backups** card below the course controls, choose [Install Notechondria GitHub App](github-sync.md#connect-the-github-app) and grant access to that repository. Return to **Course files and GitHub → Show repositories**, select the repository, verify the course and branch, then **Save**. Linking records the destination. Repository writes start disabled. Each owner can link a repository to only one course. The account backup target is reserved for backups.
+5. Choose **Preview import**. Check the repository, branch, section names and counts of new and updated notes. Choose **Import changes** to apply them or close the preview to leave the course untouched. If the source or mapped notes changed since preview, preview again.
 
-Drop this at the repo root. It is **optional** — with no config the
-framework is inferred from the file tree and preset defaults apply. YAML
-or JSON (YAML is a superset) both parse.
+The course title and description are discoverable. Starter and newly imported notes default to private. Active course subscribers can read private notes by link. Repository readers can read any files you commit, regardless of note visibility.
+
+The [latest stable release](https://github.com/Trance-0/Notechondria/releases/latest) also includes a standalone starter, such as [`notechondria-course-template-v0.1.204.zip`](https://github.com/Trance-0/Notechondria/releases/download/v0.1.204/notechondria-course-template-v0.1.204.zip). Extract this starter into a new private repository to explore the layout before linking a course. Export your own course when you need its actual notes.
+
+## How import matches notes
+
+Import reads the bound repository. To try it, add `notes/basics/observations.md` with this content, commit it, then preview again.
+
+```markdown
+---
+title: Observations
+order: 3
+tags: [fieldwork, weather]
+---
+Cloud cover increased at noon. See [Overview](index.md). #weather
+```
+
+The **Topics** tab groups the loaded notes using their course, module, available tags, title prefixes, hashtags and recurring title words. The example places `#weather` in the preview, so other notes using the same hashtag can appear alongside it. Inferred topics leave the source text unchanged.
+
+The import preview should show one new note if nothing else changed. Subsequent edits to that path update the same note. The importer saves a version before replacing changed text and leaves unmatched notes in place. A renamed file can therefore create a new note while the old one remains.
+
+For an existing course, export keeps mapped paths such as `docs/start.md`. It assigns ordinary notes names like `notes/weather/clouds-a1b2c3d4.md`, using a short part of each note's ID. Keep those filenames and the course's note titles and modules unchanged until the first import. Preview can count existing notes as updates when assigning those paths. Once linked, each path identifies its note.
+
+An export uses `content.root: notes` unless a mapped file lives outside that directory, in which case it uses `.`. Review the included directories before linking an existing docs site. The ZIP is meant to be extracted into a repository. The local archive picker accepts `.nchron` backups.
+
+## Configure an existing repository
+
+Place an optional `notechondria.course.yaml` at the root. The template uses these settings.
 
 ```yaml
 version: 1
-preset: vitepress          # vitepress | nextra | docusaurus | gitbook | custom
+preset: custom
 course:
-  title: "Veronica-7"      # optional; defaults to the repo name
-  slug: veronica-7         # optional; derived from title
-  description: ""
+  title: Field notes
 content:
-  root: docs               # content root (preset default)
-  include: ["**/*.md"]     # globs relative to root (supports **)
-  exclude: [".vitepress/**", "public/**"]
-  module_depth: 1          # group modules by the Nth path segment under root
-  index_names: [index.md, README.md]        # a folder's landing note
-  title_from: [frontmatter, h1, filename]   # title source preference
-  order_keys: [sidebar_position, order, nav_order]  # frontmatter ordering
-sync:
-  write: ["**/*.md"]       # what sync may overwrite (markdown only, v1)
+  root: notes
+  include: ["**/*.md", "**/*.mdx"]
 ```
 
-Any field you omit falls back to the preset, then to the base defaults.
+With no config, the importer infers a preset from the file tree. List overrides such as `exclude` replace the preset list. Globs are relative to `content.root`.
 
-### Presets (defaults, overridable)
-
-| preset | content.root | notable excludes |
+| Preset | Default root | Preset exclusions |
 | --- | --- | --- |
 | `vitepress` | `docs` | `.vitepress/**`, `public/**` |
 | `nextra` | `pages` | — |
@@ -57,39 +68,34 @@ Any field you omit falls back to the preset, then to the base defaults.
 | `gitbook` | `.` | `node_modules/**`, `.gitbook/**` |
 | `custom` | `.` | — |
 
-Every preset also excludes `**/node_modules/**` and `.git/**`, uses
-`module_depth: 1`, and the title/order defaults above.
+- The reader fetches up to 2,000 Markdown or MDX files of at most 512 KiB each before applying the content filters. It treats MDX as source text. Your own site build controls how that text renders.
+- `module_depth` defaults to 1, grouping notes by the first directory under the root. Files directly under the root use the course title. An `index.md`, `README.md` or MDX equivalent can supply the module title.
+- `title_from` tries frontmatter `title`, then the first H1, then the filename. `order_keys` tries `sidebar_position`, `order` and `nav_order`. Ties favor index files and then paths. Modules sort by the lowest note order.
+- Set `draft: true` or `notechondria_ignore: true` in frontmatter to skip a file during import. Set `format: post` for a short post or `format: note` for a regular note. Existing document paths remain in the repository.
 
-## How a repo becomes a course
+## Optional writes back to GitHub
 
-1. **Modules** — each markdown file's module is the `module_depth`-th
-   path segment under `content.root` (e.g. `docs/cv/...` → module `cv`).
-   Files directly under the root join a default module named after the
-   course.
-2. **Titles** — first available of: frontmatter `title`, the first `# H1`,
-   or a humanized filename. An `index.md` / `README.md` takes its title
-   from its folder name and becomes the module's landing note (and names
-   the module).
-3. **Order** — notes sort by the first present `order_keys` frontmatter
-   value (e.g. `sidebar_position`), index note first, then path;
-   modules sort by their smallest note order.
-4. **Opt-out** — a note with frontmatter `notechondria_ignore: true` (or
-   `draft: true`) is skipped.
+Reopen the linked repository's settings to enable **Sync course edits to this repository**. This can overwrite mapped Markdown and MDX files with their cloud versions, including saved frontmatter. Review external changes before enabling it. Only the owner's active notes with eligible paths already in the repository can be written. Site configuration, binary assets and workflows stay untouched.
 
-## Sync & auth (summary)
+The current repository's `content.root`, `include`, `exclude` and `sync.write` filters apply at write time. The default write patterns cover both `**/*.md` and `**/*.mdx`. To allow editing one module while keeping the rest read-only, add this block to the configuration. Set `write: []` to block all course writes.
 
-- **Auth**: pushes use the course owner's **GitHub App installation**
-  (the same App as the profile backup). The Nesbitt-bot token is only
-  used to create the canonical template repo and publish this standard.
-- **Scheduler**: **lazy-on-request** — no worker/cron. Pending courses
-  (idle past their `git_sync_timeout_minutes`, default 5) are flushed
-  opportunistically during normal API traffic, guarded by a row lock so
-  concurrent requests can't double-push. Because the backend is the
-  source of truth, the repo simply lags until the next activity.
-- **Overwrite policy**: our data is the source; on sync we overwrite the
-  mapped markdown **after permission**, and never other files.
+```yaml
+sync:
+  write: ["basics/**/*.md"]
+```
 
-The reference implementation lives in
-[`backend/courses/course_repo.py`](../../backend/courses/course_repo.py);
-the canonical example repo is
-`Nesbitt-bot/notechondria-course-template`.
+Both automatic writes and manual pushes require **Sync course edits to this repository**. Changing the target repository or branch disables writes unless you explicitly enable them again. The delay is 1–1,440 minutes. When the delay has elapsed, a subsequent signed-in course list request can push pending edits. To keep the repository read-only, leave sync disabled. You can still preview and import changes. **Unlink course** clears the binding and pending writes while preserving notes and repository files. Direct sync from a local folder is deferred.
+
+## Owner API
+
+All paths below are under `/api/v1/courses/{course_id}/`. Create the starter first with `POST /api/v1/courses/` and `{"title":"Field notes","from_template":true,"template_locale":"en"}`. The app also supports `"zh"`.
+
+| Method and path | Effect |
+| --- | --- |
+| `GET export/` | Returns `{"files":{"path":"text"}}`. The client packages these files in a ZIP. |
+| `GET git/` | Returns the binding, delay, pending state and last sync result. |
+| `PUT git/` | Saves settings such as `{"repo":"owner/field-notes","branch":"main","sync_enabled":false,"sync_timeout_minutes":15}`. Use the selected repository's actual branch. |
+| `GET git/import/` | Returns `repo, branch, modules, note_count, created, updated, warnings, sections, revision` without changing notes. |
+| `POST git/import/` | Send the preview's `revision` for every import, including the first. A missing or stale revision returns 400. Success returns the counts and warnings. |
+| `POST git/sync/` | Writes eligible mapped files immediately. Requires `sync_enabled: true`. Returns `repo, branch, files, commit_sha`. |
+| `DELETE git/` | Unlinks the course. |

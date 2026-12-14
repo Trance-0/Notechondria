@@ -12,8 +12,11 @@ Northflank service filesystems are ephemeral across redeploys.
 - Gunicorn web service on the Dockerfile-declared port `8000`
 - Static and media files on Cloudflare R2
 
-The three Flutter frontends still deploy separately to GitHub Pages via
-`.github/workflows/frontend-pages.yml`.
+Publish only a [verified stable release](release.md). The final backend
+image stage checks the tag, Jenkins status and source fingerprint. Keep
+automatic CI off for new services. Existing installations may build on
+a main push, so publish the verified release before updating main.
+The three web apps deploy via `.github/workflows/pages.yml`.
 
 ## Files in this repo
 
@@ -70,8 +73,7 @@ The three Flutter frontends still deploy separately to GitHub Pages via
 
 3. **Create the backend service.** `Create new > Combined service`.
    - **Name:** `notechondria-backend`
-   - **VCS:** select your fork of this repo, branch `main` unless the
-     owner explicitly names another deployment branch.
+   - **VCS:** select the existing `main` and disable automatic deployment. The release check uses the official upstream repository.
    - **Build method:** Dockerfile
      - **Dockerfile path:** `/backend/Dockerfile`
      - **Build context / work dir:** `/` (repo root — required because the
