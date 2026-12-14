@@ -9,6 +9,8 @@ from creators.api import (
     GithubSyncReposApiView,
     GithubSyncStatusApiView,
     LoginApiView,
+    LogoutApiView,
+    SessionApiView,
     RotateApiKeyApiView,
     SettingsApiView,
 )
@@ -20,6 +22,7 @@ from creators.api_casdoor import (
     CasdoorLinkCreateApiView,
     CasdoorUnlinkApiView,
 )
+from notes.bookmarks import BookmarksApiView
 from notes.api import (
     DeletedNoteEmptyApiView,
     DeletedNoteListApiView,
@@ -78,6 +81,9 @@ urlpatterns = [
     # DRF stock authtoken_token row for an already-existing user. No
     # register / password reset / email verification — those live on
     # `auth.trance-0.com`.
+    path("bookmarks/", BookmarksApiView.as_view(), name="bookmarks"),
+    path("auth/session/", SessionApiView.as_view(), name="auth-session"),
+    path("auth/logout/", LogoutApiView.as_view(), name="auth-logout"),
     path("auth/login/", LoginApiView.as_view(), name="auth-login"),
     # Casdoor SSO routes (since 0.1.96). Signup, password reset, and
     # session lifecycle live on `auth.trance-0.com`. See

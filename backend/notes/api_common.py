@@ -319,6 +319,17 @@ class NoteSummarySerializer(serializers.ModelSerializer):
             "cover_image_url",
         ]
 
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        if instance.metadata_json:
+            try:
+                metadata = json.loads(instance.metadata_json)
+            except (TypeError, ValueError):
+                metadata = None
+            if isinstance(metadata, dict) and metadata.get("format") == "post":
+                data["format"] = "post"
+        return data
+
     def get_excerpt(self, obj):
         # Prefer note.content (always populated on save) to avoid an extra
         # NoteBlock query per row — this is the main N+1 hot-spot.

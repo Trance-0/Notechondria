@@ -12,9 +12,8 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 from creators.utils import ensure_creator
 from courses.models import Course, CourseOperationTypeChoices, CourseSubscription
-from planner.models import PlannerEvent
 from .models import Note
-from .services import build_heatmap_payload, planner_event_payload, CourseGitError, apply_course_git_binding, course_git_payload, unlink_course_git
+from .services import CourseGitError, apply_course_git_binding, course_git_payload, unlink_course_git
 
 from .api_common import (
     CourseSerializer,
@@ -83,21 +82,6 @@ class FrontPageApiView(APIView):
             "recommended_notes": recommended_data,
             "collections": carousel_data,
         }
-        if request.user.is_authenticated:
-            # A full year of past activity (plus ~4 weeks of planned load)
-            # so a wide window can render more history and fill the row;
-            # the frontend trims to the most-recent weeks that fit.
-            payload["heatmap"] = build_heatmap_payload(
-                ensure_creator(request.user), days_before=364, days_after=28
-            )
-            payload["upcoming_events"] = [
-                planner_event_payload(event)
-                for event in PlannerEvent.objects.filter(
-                    creator_id=ensure_creator(request.user),
-                    event_date__gte=timezone.localdate(),
-                    is_completed=False,
-                ).order_by("event_date", "title")[:8]
-            ]
         return Response(payload)
 
 

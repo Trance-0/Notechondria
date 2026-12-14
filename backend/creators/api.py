@@ -315,6 +315,26 @@ class LoginApiView(APIView):
         return Response(auth_payload(user, token=token.key, request=request))
 
 
+class SessionApiView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request):
+        payload = auth_payload(request.user, token="", request=request)
+        return Response({"authenticated": True, "user": payload["user"]})
+
+
+class LogoutApiView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request):
+        # Clients discard their bearer token. External session revocation
+        # belongs to Casdoor. Legacy DRF tokens are shared across devices.
+        if getattr(request, "session", None) and request.session.session_key:
+            from django.contrib.auth import logout
+            logout(request)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
 class SettingsSerializer(serializers.Serializer):
     username = serializers.CharField(required=False, max_length=150)
     first_name = serializers.CharField(required=False, allow_blank=True, max_length=150)

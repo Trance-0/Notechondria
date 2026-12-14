@@ -500,9 +500,7 @@ class NoteAttachmentByUuidApiTests(TestCase):
         data = resp.json()
         # The file URL embeds the dashless uuid.hex form
         # (user_upload/.../note_<uuid.hex>/...).
-        self.assertIn(self.note.uuid.hex, data["url"])
-        # The file URL should NOT contain the integer note id
-        self.assertNotIn(f"note_{self.note.id}", data["url"])
+        self.assertIn(f"/note_{self.note.uuid.hex}/", data["url"])
 
 
 class NoteNamePerCourseTests(TestCase):

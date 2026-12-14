@@ -8,6 +8,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from django.db import transaction
 from django.db.models import Count, Max, Q, Sum
 from django.utils import timezone
 
@@ -77,37 +78,6 @@ def ensure_note_name(note: Note) -> str:
     base = base or note.title or "note"
     note.name = unique_note_name(note.course_id, base, exclude_pk=note.pk)
     return note.name
-
-
-def count_words(text: str) -> int:
-    if not text:
-        return 0
-    return len([token for token in text.split() if token.strip()])
-
-
-def note_word_count(note: Note) -> int:
-    blocks = [
-        handle.noteblock_id
-        for handle in NoteIndex.objects.filter(note_id=note).select_related("noteblock_id").order_by("index")
-    ]
-    return sum(count_words(block.get_md_str() or "") for block in blocks)
-
-
-def block_word_count(block: NoteBlock) -> int:
-    return count_words(block.get_md_str() or "")
-
-
-def record_note_activity(note: Note, word_count: int, activity_type: str) -> None:
-    if word_count <= 0:
-        return
-    HeatmapActivity.objects.create(
-        creator_id=note.creator_id,
-        course_id=note.course_id,
-        note_id=note,
-        activity_type=activity_type,
-        activity_date=timezone.localdate(),
-        word_count=word_count,
-    )
 
 
 def build_heatmap_payload(creator, center_date=None, days_before=182, days_after=182):
@@ -456,23 +426,14 @@ def normalize_calendar_url(url: str) -> str:
 WELCOME_NOTE_TITLE = "Welcome to Notechondria"
 
 WELCOME_NOTE_BODY = (
-    "Notechondria is an integrated workspace for taking notes, planning study "
-    "sessions, and sharing public courses. Here are a few things to try first:\n\n"
-    "- **Editor** — create a new note from the `+` button. New notes start "
-    "without a category; pick one from the metadata picker, or leave them "
-    "in your uncategorized bucket (you can rename it from Settings).\n"
-    "- **Planner** — the Course view shows subscribed courses and their "
-    "modules, and the Activity view lets you import an `.ics` file or "
-    "subscribe to a Google Calendar share link.\n"
-    "- **Portal** — the front page highlights recent public courses and an "
-    "activity heatmap for the whole platform.\n\n"
-    "### Keyboard shortcuts\n\n"
-    "- `Ctrl/Cmd + S` — save the current note\n"
-    "- Long-press the floating add button in Activity to import calendar "
-    "files or subscribe to a calendar feed\n\n"
-    "Feel free to delete this welcome note once you're done exploring. "
-    "Notes whose category you delete fall back into the uncategorized "
-    "bucket automatically — nothing is lost."
+    "Start a note, collect an idea or discover a public course.\n\n"
+    "- **Editor** — write a note and save with Ctrl/Cmd + S. You can "
+    "give it a course now or leave it in your inbox.\n"
+    "- **Library** — explore notes by course, module and #topic. "
+    "Bookmark a useful page to keep it close.\n"
+    "- **Portal** — read notes and short posts. New writing stays "
+    "private until you choose to share it.\n\n"
+    "History is kept on this device. Pause or clear it in the History tab."
 )
 
 
@@ -661,6 +622,7 @@ def _log_course_git(creator, course, operation_type, metadata):
     )
 
 
+@transaction.atomic
 def apply_course_git_binding(
     creator,
     course,
@@ -681,6 +643,16 @@ def apply_course_git_binding(
             raise CourseGitError(
                 "repo must be a GitHub full name in 'owner/name' form."
             )
+        if cleaned:
+            # Serialize changes per owner, including two simultaneous bindings.
+            type(creator).objects.select_for_update().get(pk=creator.pk)
+            if Course.objects.filter(
+                creator_id=creator, git_repo__iexact=cleaned,
+            ).exclude(pk=course.pk).exists():
+                raise CourseGitError(
+                    "Cannot link repository: Backend.Courses.Git/bind — "
+                    "the repository is already linked to another course."
+                )
         course.git_repo = cleaned or None
     if branch is not _UNSET:
         course.git_branch = (branch or "").strip() or "main"

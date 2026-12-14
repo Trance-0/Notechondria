@@ -134,6 +134,17 @@ class Note(models.Model):
         return f"{self.title}, created by {self.creator_id}"
 
 
+class Bookmark(models.Model):
+    creator = models.ForeignKey(Creator, on_delete=models.CASCADE)
+    note = models.ForeignKey(Note, on_delete=models.CASCADE, related_name="bookmarks")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["creator", "note"], name="unique_note_bookmark"),
+        ]
+
+
 class RecycleBinItemTypeChoices(models.TextChoices):
     NOTE = "note", _("Note")
 
@@ -333,6 +344,8 @@ def note_attachment_path(instance, filename):
 
 
 class NoteAttachment(models.Model):
+    # Preserve the id type created by migration 0015.
+    id = models.AutoField(auto_created=True, primary_key=True, verbose_name="ID")
     note_id = models.ForeignKey(
         Note,
         related_name="attachments",

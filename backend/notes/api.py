@@ -10,10 +10,9 @@ from rest_framework.views import APIView
 from creators.utils import ensure_creator
 from notechondria.utils import generate_unique_id
 from courses.models import Course
-from planner.models import HeatmapActivityTypeChoices
 from .mark_down_parser import clean_block_string
 from .models import Note, NoteAttachment, NoteBlock, NoteVersion, NoteIndex, RecycleBinEntry
-from .services import block_word_count, note_word_count, note_markdown, record_note_activity, restore_note_version, snapshot_note_version
+from .services import note_markdown, restore_note_version, snapshot_note_version
 
 from .api_common import (
     BlockWriteSerializer,
@@ -59,7 +58,7 @@ class NoteListCreateApiView(APIView):
         # Anonymous users always see public notes only, regardless of the
         # requested scope.
         scope = request.query_params.get("scope", "personal").strip().lower()
-        # sort: newest (default) | oldest | popular (most study sessions).
+        # sort: newest (default) | oldest | popular (most public replies).
         # window: recency filter on date_created in days — 3 / 7 / 30 / 365,
         #   or "all" (default) for no time bound. "Most popular in 1 week"
         #   = sort=popular + window=7.
@@ -110,18 +109,17 @@ class NoteListCreateApiView(APIView):
             ranked_notes.sort(key=lambda item: (-item[0], -item[1].timestamp(), item[2].title.lower()))
             notes = [item[2] for item in ranked_notes]
         elif sort == "oldest":
-            notes = list(notes.order_by("date_created", "id"))
+            notes = notes.order_by("date_created", "id")
         elif sort == "popular":
-            notes = list(
-                notes.annotate(_session_count=Count("activity_sessions"))
-                .order_by("-_session_count", "-date_created", "id")
-            )
+            notes = notes.annotate(
+                _replies=Count("comments", filter=Q(comments__is_public=True, comments__deleted_at__isnull=True)),
+            ).order_by("-_replies", "-date_created", "id")
         else:
             # newest (default) — also the fallthrough for unknown sort values.
-            notes = list(notes.order_by("-date_created", "-id"))
+            notes = notes.order_by("-date_created", "-id")
         if limit is not None:
             page_size = max(1, min(int(limit), 100))
-            total = len(notes)
+            total = len(notes) if isinstance(notes, list) else notes.count()
             rows = notes[offset: offset + page_size]
             return Response(
                 {
@@ -201,11 +199,6 @@ class NoteListCreateApiView(APIView):
                 creator=creator,
                 markdown=note.content or note.description or note.title,
             )
-        record_note_activity(
-            note,
-            note_word_count(note),
-            HeatmapActivityTypeChoices.EDITED if existing is not None else HeatmapActivityTypeChoices.CREATED,
-        )
         # Give the note a stable, course-unique URL name (0.1.177) so it
         # can be linked and resolved from sibling notes' markdown.
         if not note.name and note.course_id_id:
@@ -294,19 +287,11 @@ class NoteDetailApiView(APIView):
             replace_note_blocks_from_payload(note, note.creator_id, serializer.validated_data["blocks"])
             note.content = markdown_from_blocks(serializer.validated_data["blocks"], fallback_title=note.title)
             note.save(update_fields=["content", "last_edit"])
-            record_note_activity(note, note_word_count(note), HeatmapActivityTypeChoices.EDITED)
         elif "markdown" in serializer.validated_data or "content" in serializer.validated_data:
-            before_words = note_word_count(note)
             replacement_markdown = serializer.validated_data.get("content") or serializer.validated_data.get("markdown") or note.content
             note.content = replacement_markdown
             note.save(update_fields=["content", "last_edit"])
             replace_note_blocks(note, note.creator_id, replacement_markdown)
-            after_words = note_word_count(note)
-            record_note_activity(
-                note,
-                max(abs(after_words - before_words), after_words),
-                HeatmapActivityTypeChoices.EDITED,
-            )
         arm_course_sync(note)
         logger.info(
             "Note updated: Backend.Notes.Notes/update \u2014 "
@@ -437,13 +422,11 @@ class NoteByUuidApiView(APIView):
             replace_note_blocks_from_payload(note, note.creator_id, serializer.validated_data["blocks"])
             note.content = markdown_from_blocks(serializer.validated_data["blocks"], fallback_title=note.title)
             note.save(update_fields=["content", "last_edit"])
-            record_note_activity(note, note_word_count(note), HeatmapActivityTypeChoices.EDITED)
         elif "markdown" in serializer.validated_data or "content" in serializer.validated_data:
             replacement_markdown = serializer.validated_data.get("content") or serializer.validated_data.get("markdown") or note.content
             note.content = replacement_markdown
             note.save(update_fields=["content", "last_edit"])
             replace_note_blocks(note, note.creator_id, replacement_markdown)
-            record_note_activity(note, note_word_count(note), HeatmapActivityTypeChoices.EDITED)
         arm_course_sync(note)
         data = NoteDetailSerializer(note, context={"request": request}).data
         data["can_edit"] = True
@@ -519,7 +502,6 @@ class NoteBlocksApiView(APIView):
         )
         NoteIndex.objects.create(note_id=note, index=next_index, noteblock_id=block)
         sync_note_content_from_blocks(note)
-        record_note_activity(note, block_word_count(block), HeatmapActivityTypeChoices.EDITED)
         return Response(
             NoteBlockSerializer(block, context={"request": request}).data,
             status=status.HTTP_201_CREATED,
@@ -540,7 +522,6 @@ class SingleBlockApiView(APIView):
                 )},
                 status=status.HTTP_403_FORBIDDEN,
             )
-        before_words = block_word_count(block)
         serializer = BlockWriteSerializer(data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
         for field in ["block_type", "args", "is_AI_generated"]:
@@ -550,11 +531,6 @@ class SingleBlockApiView(APIView):
             block.text = clean_block_string(serializer.validated_data["text"], block.block_type)
         block.save()
         sync_note_content_from_blocks(block.note_id)
-        record_note_activity(
-            block.note_id,
-            max(abs(block_word_count(block) - before_words), block_word_count(block)),
-            HeatmapActivityTypeChoices.EDITED,
-        )
         return Response(NoteBlockSerializer(block, context={"request": request}).data)
 
     def delete(self, request, block_id):
@@ -569,11 +545,9 @@ class SingleBlockApiView(APIView):
                 status=status.HTTP_403_FORBIDDEN,
             )
         note = block.note_id
-        previous_words = block_word_count(block)
         block.delete()
         if note is not None:
             sync_note_content_from_blocks(note)
-            record_note_activity(note, previous_words, HeatmapActivityTypeChoices.EDITED)
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
