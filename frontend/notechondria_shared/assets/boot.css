@@ -1,0 +1,36 @@
+#nc-boot {
+  position: fixed;
+  inset: 0;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 0 8vw 12vh 6vw;
+  text-align: right;
+  background: #f8fafc center/cover;
+  color: #0f172a;
+  font: 16px/1.5 system-ui, sans-serif;
+}
+#nc-boot.dark { background-color: #0f172a; color: #f8fafc; }
+#nc-boot strong { font-size: clamp(26px, 4.5vw, 56px); line-height: 1.2; }
+#nc-boot span { max-width: 42em; opacity: .65; overflow-wrap: anywhere; }
+#nc-boot[data-state] {
+  z-index: 10;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  text-align: center;
+  background-image: none !important;
+}
+#nc-boot button {
+  margin: 8px;
+  border: 0;
+  border-radius: 24px;
+  padding: 12px 24px;
+  background: #0f766e;
+  color: white;
+  font: inherit;
+  cursor: pointer;
+}

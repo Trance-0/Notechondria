@@ -76,7 +76,7 @@ build_apps() {
       --build-arg "APP_BASE_HREF=/${app}/" \
       --build-arg "APP_VERSION=${APP_VERSION}" \
       -t "notechondria-local-${app}:latest" \
-      -f "$ROOT_DIR/frontend/${app}_app/Dockerfile" "$ROOT_DIR/frontend" \
+      --build-arg "APP=${app}_app" -f "$ROOT_DIR/frontend/Dockerfile" "$ROOT_DIR/frontend" \
       || fail "Local deploy not started: LocalDeploy/build — docker build of ${app}_app failed or exceeded ${BUILD_TIMEOUT_SECONDS}s (see the build output above)."
   done
 }
